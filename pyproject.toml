@@ -4,11 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flat-packager"
-version = "0.3.0"
+version = "0.4.0"
 description = "Pack a repository into one flat text archive and restore it later."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
   { name = "Thomas" }
 ]
@@ -17,7 +18,6 @@ classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
   "Intended Audience :: Developers",
-  "License :: OSI Approved :: MIT License",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Python :: 3.10",
@@ -33,6 +33,8 @@ dependencies = []
 [project.urls]
 Homepage = "https://github.com/tomanizer/flat-packager"
 Repository = "https://github.com/tomanizer/flat-packager"
+Documentation = "https://github.com/tomanizer/flat-packager#readme"
+Changelog = "https://github.com/tomanizer/flat-packager/blob/main/CHANGELOG.md"
 
 [project.scripts]
 flat-pack = "flat_packager.pack:main"
@@ -43,6 +45,7 @@ flat-verify = "flat_packager.verify:main"
 [project.optional-dependencies]
 dev = [
   "build>=1.2",
+  "twine>=5.0",
 ]
 
 [tool.setuptools.packages.find]

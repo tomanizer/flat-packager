@@ -2,4 +2,24 @@
 
 from __future__ import annotations
 
-__version__ = "0.3.0"
+from flat_packager.inspect import inspect_data
+from flat_packager.pack import build_archive, prepare_source
+from flat_packager.unpack import (
+    ArchiveManifest,
+    load_and_validate_archive,
+    process_archive,
+    restore_archive,
+)
+
+__version__ = "0.4.0"
+
+__all__ = [
+    "ArchiveManifest",
+    "__version__",
+    "build_archive",
+    "inspect_data",
+    "load_and_validate_archive",
+    "prepare_source",
+    "process_archive",
+    "restore_archive",
+]

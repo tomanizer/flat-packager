@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from flat_packager.archive import ARCHIVE_KIND, emit_json_line, read_json_lines
 from flat_packager.inspect import inspect_data
 from flat_packager.pack import build_archive, prepare_source
-from flat_packager.unpack import load_and_validate_archive, restore_archive
+from flat_packager.unpack import load_and_validate_archive, main as unpack_main, restore_archive
 
 
 def file_record(path: str, content: bytes) -> dict[str, object]:
@@ -285,6 +285,138 @@ class RoundTripTests(unittest.TestCase):
         )
 
         with self.assertRaisesRegex(ValueError, "nested under archived symlink"):
+            restore_archive(
+                archive_path=archive,
+                output_dir=output,
+                overwrite=False,
+                verify_only=False,
+                no_symlinks=False,
+            )
+
+        self.assertFalse(output.exists())
+
+    def test_non_empty_output_without_overwrite_raises_file_exists_error(self) -> None:
+        source = self.work_dir / "source"
+        archive = self.work_dir / "repo.flat.txt"
+        output = self.work_dir / "output"
+        source.mkdir()
+        (source / "file.txt").write_text("content\n", encoding="utf-8")
+        output.mkdir()
+        (output / "existing.txt").write_text("keep\n", encoding="utf-8")
+
+        build_archive(
+            root=source,
+            output_path=archive,
+            source_label=str(source),
+            tracked_only=False,
+            include_git=False,
+            exclude_patterns=[],
+            max_file_bytes=None,
+        )
+
+        with self.assertRaisesRegex(FileExistsError, "not empty"):
+            restore_archive(
+                archive_path=archive,
+                output_dir=output,
+                overwrite=False,
+                verify_only=False,
+                no_symlinks=False,
+            )
+
+        self.assertEqual((output / "existing.txt").read_text(encoding="utf-8"), "keep\n")
+
+    def test_unpack_cli_reports_non_empty_output_error(self) -> None:
+        source = self.work_dir / "source"
+        archive = self.work_dir / "repo.flat.txt"
+        output = self.work_dir / "output"
+        source.mkdir()
+        (source / "file.txt").write_text("content\n", encoding="utf-8")
+        output.mkdir()
+        (output / "existing.txt").write_text("keep\n", encoding="utf-8")
+
+        build_archive(
+            root=source,
+            output_path=archive,
+            source_label=str(source),
+            tracked_only=False,
+            include_git=False,
+            exclude_patterns=[],
+            max_file_bytes=None,
+        )
+
+        with patch.object(sys, "argv", ["flat-unpack", str(archive), str(output)]):
+            exit_code = unpack_main()
+
+        self.assertEqual(exit_code, 1)
+
+    def test_no_symlinks_restores_symlink_as_text_file(self) -> None:
+        source = self.work_dir / "source"
+        archive = self.work_dir / "repo.flat.txt"
+        restored = self.work_dir / "restored"
+        source.mkdir()
+        (source / "file.txt").write_text("content\n", encoding="utf-8")
+
+        symlink_created = False
+        try:
+            os.symlink("file.txt", source / "link")
+            symlink_created = True
+        except OSError:
+            pass
+
+        build_archive(
+            root=source,
+            output_path=archive,
+            source_label=str(source),
+            tracked_only=False,
+            include_git=False,
+            exclude_patterns=[],
+            max_file_bytes=None,
+        )
+
+        restore_archive(
+            archive_path=archive,
+            output_dir=restored,
+            overwrite=False,
+            verify_only=False,
+            no_symlinks=True,
+        )
+
+        if symlink_created:
+            self.assertTrue((restored / "link").is_file())
+            self.assertEqual((restored / "link").read_text(encoding="utf-8"), "file.txt\n")
+        else:
+            self.assertFalse((restored / "link").exists())
+
+    def test_chunk_path_mismatch_is_rejected(self) -> None:
+        archive = self.work_dir / "bad.flat.txt"
+        output = self.work_dir / "output"
+        content = b"abcd"
+        header = {"type": ARCHIVE_KIND, "version": 2}
+        file_meta = {
+            "type": "file",
+            "path": "data.bin",
+            "mode": 0o644,
+            "size": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+            "encoding": "base64-chunks",
+            "chunks": 1,
+        }
+        chunk = {
+            "type": "chunk",
+            "path": "other.bin",
+            "index": 0,
+            "size": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+            "content": base64.b64encode(content).decode("ascii"),
+        }
+
+        with archive.open("w", encoding="utf-8", newline="\n") as handle:
+            emit_json_line(handle, header)
+            emit_json_line(handle, file_meta)
+            emit_json_line(handle, chunk)
+            emit_json_line(handle, {"type": "end", "entries": 1, "files": 1})
+
+        with self.assertRaisesRegex(ValueError, "does not match open file"):
             restore_archive(
                 archive_path=archive,
                 output_dir=output,

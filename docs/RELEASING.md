@@ -1,0 +1,50 @@
+# Releasing flat-packager
+
+## PyPI package name
+
+Publish this project as `flat-packager`.
+
+Console scripts: `flat-pack`, `flat-unpack`, `flat-inspect`, `flat-verify`.
+
+## Release checklist
+
+1. Verify the release version in `pyproject.toml` and `src/flat_packager/__init__.py`.
+2. Move changelog entries from `## Unreleased` to a dated release heading in
+   `CHANGELOG.md`.
+3. Run:
+
+   ```bash
+   make release-check
+   ```
+
+4. Merge the release PR.
+5. Create a GitHub release tag, for example `v0.4.0`.
+6. Confirm PyPI trusted publishing is configured for:
+
+   - Owner/repository: `tomanizer/flat-packager`
+   - Workflow: `.github/workflows/publish.yml`
+   - Environment: `pypi`
+   - PyPI project: `flat-packager`
+
+7. Publish the GitHub release. The `Publish` workflow builds, checks, and uploads the
+   wheel/sdist to PyPI.
+
+## First-time PyPI setup
+
+1. Create the `flat-packager` project on [PyPI](https://pypi.org/) (or claim the name if
+   available).
+2. In PyPI → Account settings → Publishing, add a trusted publisher:
+   - PyPI project name: `flat-packager`
+   - Owner: `tomanizer`
+   - Repository: `flat-packager`
+   - Workflow: `publish.yml`
+   - Environment: `pypi`
+3. In GitHub → Repository settings → Environments, create a `pypi` environment (no
+   secrets required for trusted publishing).
+
+## Local install after publish
+
+```bash
+pip install flat-packager
+flat-pack --help
+```

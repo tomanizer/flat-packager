@@ -11,6 +11,12 @@ contents.
 
 ## Install
 
+From PyPI:
+
+```bash
+python3 -m pip install flat-packager
+```
+
 From a checkout:
 
 ```bash
@@ -21,6 +27,7 @@ For development:
 
 ```bash
 python3 -m pip install -e ".[dev]"
+make test
 ```
 
 This installs four console commands:
@@ -195,4 +202,12 @@ Build a wheel:
 ```bash
 python3 -m pip install ".[dev]"
 python3 -m build
+```
+
+## Release
+
+See [CHANGELOG.md](CHANGELOG.md) and [docs/RELEASING.md](docs/RELEASING.md).
+
+```bash
+make release-check
 ```

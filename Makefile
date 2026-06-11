@@ -1,0 +1,16 @@
+.PHONY: test build dist-check release-check clean
+
+test:  ## Run unit tests
+	python3 -m unittest discover -s tests
+
+build:  ## Build wheel and sdist
+	python3 -m build
+
+dist-check: build  ## Validate built distributions with twine
+	python3 -m twine check dist/*
+
+release-check: test dist-check  ## Run release readiness checks
+
+clean:  ## Remove build artifacts and caches
+	rm -rf dist/ build/ *.egg-info src/*.egg-info .coverage .mypy_cache/ .pytest_cache/ .ruff_cache/
+	find . -type d -name __pycache__ -not -path './.venv/*' -exec rm -rf {} +

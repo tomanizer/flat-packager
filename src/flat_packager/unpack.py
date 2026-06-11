@@ -21,7 +21,7 @@ ArchiveRecord = tuple[int, dict[str, Any]]
 
 
 @dataclass
-class ChunkState:
+class ActiveFile:
     path: str
     expected_chunks: int
     expected_size: int
@@ -29,6 +29,8 @@ class ChunkState:
     seen_chunks: int = 0
     seen_size: int = 0
     hasher: Any = field(default_factory=hashlib.sha256)
+    handle: Any | None = None
+    mode: int | None = None
 
 
 @dataclass
@@ -42,15 +44,6 @@ class ArchiveManifest:
     symlinks: int
     chunks: int
     bytes: int
-
-
-@dataclass
-class ActiveWrite:
-    path: str
-    expected_chunks: int
-    seen_chunks: int
-    handle: Any
-    mode: int | None
 
 
 def parse_args() -> argparse.Namespace:
@@ -147,7 +140,10 @@ def decode_base64(path: str, content: Any) -> bytes:
         raise ValueError(f"{path}: invalid base64 content") from exc
 
 
-def validate_file_record_v1(record: dict[str, Any]) -> int:
+def process_file_v1(
+    record: dict[str, Any],
+    write_root: Path | None,
+) -> int:
     path = record_path(record)
     validate_mode(record)
     if record.get("encoding") != "base64":
@@ -163,10 +159,22 @@ def validate_file_record_v1(record: dict[str, Any]) -> int:
     digest = hashlib.sha256(content).hexdigest()
     if digest != record.get("sha256"):
         raise ValueError(f"{path}: sha256 mismatch")
+
+    if write_root is not None:
+        target = safe_output_path(write_root, path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+        mode = mode_from_record(record)
+        if mode is not None:
+            os.chmod(target, mode)
+
     return expected_size
 
 
-def validate_file_record_v2(record: dict[str, Any]) -> ChunkState | None:
+def start_active_file(
+    record: dict[str, Any],
+    write_root: Path | None,
+) -> ActiveFile | None:
     path = record_path(record)
     validate_mode(record)
     if record.get("encoding") != "base64-chunks":
@@ -182,31 +190,51 @@ def validate_file_record_v2(record: dict[str, Any]) -> ChunkState | None:
     if not isinstance(expected_sha256, str) or expected_sha256 == "":
         raise ValueError(f"{path}: sha256 must be a non-empty string")
 
+    mode = mode_from_record(record)
     if expected_chunks == 0:
         if expected_size != 0:
             raise ValueError(f"{path}: zero chunks with non-zero size")
         if hashlib.sha256(b"").hexdigest() != expected_sha256:
             raise ValueError(f"{path}: sha256 mismatch")
+        if write_root is not None:
+            target = safe_output_path(write_root, path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"")
+            if mode is not None:
+                os.chmod(target, mode)
         return None
 
-    return ChunkState(
+    handle = None
+    if write_root is not None:
+        target = safe_output_path(write_root, path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        handle = target.open("wb")
+
+    return ActiveFile(
         path=path,
         expected_chunks=expected_chunks,
         expected_size=expected_size,
         expected_sha256=expected_sha256,
+        handle=handle,
+        mode=mode,
     )
 
 
-def validate_chunk_record(record: dict[str, Any], state: ChunkState | None) -> ChunkState | None:
-    if state is None:
+def process_chunk_record(
+    record: dict[str, Any],
+    active: ActiveFile | None,
+) -> ActiveFile | None:
+    if active is None:
         raise ValueError("chunk record is not attached to a file")
 
     path = record_path(record)
-    if path != state.path:
-        raise ValueError(f"{path}: chunk belongs to {path}, expected {state.path}")
+    if path != active.path:
+        raise ValueError(
+            f"chunk path {path!r} does not match open file {active.path!r}"
+        )
     index = record.get("index")
-    if index != state.seen_chunks:
-        raise ValueError(f"{path}: chunk index mismatch, expected {state.seen_chunks}")
+    if index != active.seen_chunks:
+        raise ValueError(f"{path}: chunk index mismatch, expected {active.seen_chunks}")
 
     chunk = decode_base64(path, record.get("content"))
     expected_size = record.get("size")
@@ -219,25 +247,48 @@ def validate_chunk_record(record: dict[str, Any], state: ChunkState | None) -> C
     if chunk_digest is not None and hashlib.sha256(chunk).hexdigest() != chunk_digest:
         raise ValueError(f"{path}: chunk sha256 mismatch")
 
-    state.hasher.update(chunk)
-    state.seen_chunks += 1
-    state.seen_size += len(chunk)
-    if state.seen_chunks < state.expected_chunks:
-        return state
+    active.hasher.update(chunk)
+    if active.handle is not None:
+        active.handle.write(chunk)
+    active.seen_chunks += 1
+    active.seen_size += len(chunk)
+    if active.seen_chunks < active.expected_chunks:
+        return active
 
-    if state.seen_size != state.expected_size:
+    if active.seen_size != active.expected_size:
         raise ValueError(f"{path}: size mismatch")
-    if state.hasher.hexdigest() != state.expected_sha256:
+    if active.hasher.hexdigest() != active.expected_sha256:
         raise ValueError(f"{path}: sha256 mismatch")
+
+    if active.handle is not None:
+        active.handle.close()
+        if active.mode is not None:
+            os.chmod(active.handle.name, active.mode)
     return None
 
 
-def validate_dir_record(record: dict[str, Any]) -> None:
+def process_dir_record(
+    record: dict[str, Any],
+    write_root: Path | None,
+    dir_modes: list[tuple[Path, int]],
+) -> None:
     record_path(record)
     validate_mode(record)
+    if write_root is None:
+        return
+
+    target = safe_output_path(write_root, record["path"])
+    target.mkdir(parents=True, exist_ok=True)
+    mode = mode_from_record(record)
+    if mode is not None:
+        dir_modes.append((target, mode))
 
 
-def validate_symlink_record(record: dict[str, Any]) -> None:
+def process_symlink_record(
+    record: dict[str, Any],
+    write_root: Path | None,
+    no_symlinks: bool,
+) -> None:
     path = record_path(record)
     validate_mode(record)
     target = record.get("target")
@@ -245,6 +296,16 @@ def validate_symlink_record(record: dict[str, Any]) -> None:
         raise ValueError(f"{path}: symlink target must be a non-empty string")
     if "\x00" in target:
         raise ValueError(f"{path}: symlink target contains NUL byte")
+
+    if write_root is None:
+        return
+
+    output_target = safe_output_path(write_root, path)
+    output_target.parent.mkdir(parents=True, exist_ok=True)
+    if no_symlinks:
+        output_target.write_text(str(target) + "\n", encoding="utf-8")
+        return
+    os.symlink(str(target), output_target)
 
 
 def logical_record(record: dict[str, Any]) -> dict[str, Any]:
@@ -296,7 +357,13 @@ def validate_end_record(
             raise ValueError(f"{key} count mismatch: expected {expected}, got {actual}")
 
 
-def load_and_validate_archive(archive_path: Path) -> ArchiveManifest:
+def process_archive(
+    archive_path: Path,
+    *,
+    write_root: Path | None = None,
+    no_symlinks: bool = False,
+    collect_records: bool = False,
+) -> ArchiveManifest:
     records_iter = read_json_lines(archive_path)
     try:
         first_line, header = next(records_iter)
@@ -315,60 +382,71 @@ def load_and_validate_archive(archive_path: Path) -> ArchiveManifest:
     chunks = 0
     bytes_count = 0
     saw_end = False
-    active_chunk_file: ChunkState | None = None
+    active_file: ActiveFile | None = None
+    dir_modes: list[tuple[Path, int]] = []
 
-    for line_number, record in records_iter:
-        if saw_end:
-            raise ValueError(f"line {line_number}: archive has data after end record")
+    try:
+        for line_number, record in records_iter:
+            if saw_end:
+                raise ValueError(f"line {line_number}: archive has data after end record")
 
-        record_type = record.get("type")
-        try:
-            if record_type in {"dir", "file", "symlink"}:
-                if active_chunk_file is not None:
-                    raise ValueError(f"{active_chunk_file.path}: incomplete chunk stream")
-                path = record_path(record)
-                if path in seen_paths:
-                    raise ValueError(f"{path}: duplicate archive path")
-                seen_paths.add(path)
-                path_types[path] = str(record_type)
+            record_type = record.get("type")
+            try:
+                if record_type in {"dir", "file", "symlink"}:
+                    if active_file is not None:
+                        raise ValueError(f"{active_file.path}: incomplete chunk stream")
+                    path = record_path(record)
+                    if path in seen_paths:
+                        raise ValueError(f"{path}: duplicate archive path")
+                    seen_paths.add(path)
+                    path_types[path] = str(record_type)
 
-                if record_type == "dir":
-                    validate_dir_record(record)
-                    dirs += 1
-                elif record_type == "file":
-                    if version == 1:
-                        bytes_count += validate_file_record_v1(record)
+                    if record_type == "dir":
+                        process_dir_record(record, write_root, dir_modes)
+                        dirs += 1
+                    elif record_type == "file":
+                        if version == 1:
+                            bytes_count += process_file_v1(record, write_root)
+                        else:
+                            active_file = start_active_file(record, write_root)
+                            bytes_count += int(record["size"])
+                        files += 1
                     else:
-                        active_chunk_file = validate_file_record_v2(record)
-                        bytes_count += int(record["size"])
-                    files += 1
+                        process_symlink_record(record, write_root, no_symlinks)
+                        symlinks += 1
+
+                    if collect_records:
+                        records.append((line_number, logical_record(record)))
+                    entries += 1
+                elif record_type == "chunk":
+                    if version != 2:
+                        raise ValueError("chunk records require archive version 2")
+                    active_file = process_chunk_record(record, active_file)
+                    chunks += 1
+                elif record_type == "end":
+                    if active_file is not None:
+                        raise ValueError(f"{active_file.path}: incomplete chunk stream")
+                    validate_end_record(record, entries, files, dirs, symlinks, chunks, bytes_count)
+                    saw_end = True
                 else:
-                    validate_symlink_record(record)
-                    symlinks += 1
+                    raise ValueError(f"unknown record type {record_type!r}")
+            except KeyError as exc:
+                raise ValueError(f"line {line_number}: missing required key {exc}") from exc
+            except Exception as exc:
+                raise type(exc)(f"line {line_number}: {exc}") from exc
 
-                records.append((line_number, logical_record(record)))
-                entries += 1
-            elif record_type == "chunk":
-                if version != 2:
-                    raise ValueError("chunk records require archive version 2")
-                active_chunk_file = validate_chunk_record(record, active_chunk_file)
-                chunks += 1
-            elif record_type == "end":
-                if active_chunk_file is not None:
-                    raise ValueError(f"{active_chunk_file.path}: incomplete chunk stream")
-                validate_end_record(record, entries, files, dirs, symlinks, chunks, bytes_count)
-                saw_end = True
-            else:
-                raise ValueError(f"unknown record type {record_type!r}")
-        except KeyError as exc:
-            raise ValueError(f"line {line_number}: missing required key {exc}") from exc
-        except Exception as exc:
-            raise type(exc)(f"line {line_number}: {exc}") from exc
+        if not saw_end:
+            raise ValueError("archive is missing end record")
 
-    if not saw_end:
-        raise ValueError("archive is missing end record")
+        validate_path_ancestry(path_types)
+    finally:
+        if active_file is not None and active_file.handle is not None:
+            active_file.handle.close()
 
-    validate_path_ancestry(path_types)
+    if write_root is not None:
+        for path, mode in sorted(dir_modes, key=lambda item: len(item[0].parts), reverse=True):
+            os.chmod(path, mode)
+
     return ArchiveManifest(
         header=header,
         version=version,
@@ -382,107 +460,8 @@ def load_and_validate_archive(archive_path: Path) -> ArchiveManifest:
     )
 
 
-def write_dir(root: Path, record: dict[str, Any], dir_modes: list[tuple[Path, int]]) -> None:
-    target = safe_output_path(root, record_path(record))
-    target.mkdir(parents=True, exist_ok=True)
-    mode = mode_from_record(record)
-    if mode is not None:
-        dir_modes.append((target, mode))
-
-
-def write_file_v1(root: Path, record: dict[str, Any]) -> None:
-    target = safe_output_path(root, record_path(record))
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(decode_base64(record_path(record), record["content"]))
-    mode = mode_from_record(record)
-    if mode is not None:
-        os.chmod(target, mode)
-
-
-def start_file_v2(root: Path, record: dict[str, Any]) -> ActiveWrite | None:
-    path = record_path(record)
-    target = safe_output_path(root, path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    chunks = int(record["chunks"])
-    mode = mode_from_record(record)
-    if chunks == 0:
-        target.write_bytes(b"")
-        if mode is not None:
-            os.chmod(target, mode)
-        return None
-    return ActiveWrite(
-        path=path,
-        expected_chunks=chunks,
-        seen_chunks=0,
-        handle=target.open("wb"),
-        mode=mode,
-    )
-
-
-def write_chunk(record: dict[str, Any], active: ActiveWrite | None) -> ActiveWrite | None:
-    if active is None:
-        raise ValueError("chunk record is not attached to a file")
-    path = record_path(record)
-    if path != active.path:
-        raise ValueError(f"{path}: chunk belongs to {path}, expected {active.path}")
-    if record.get("index") != active.seen_chunks:
-        raise ValueError(f"{path}: chunk index mismatch, expected {active.seen_chunks}")
-    active.handle.write(decode_base64(path, record["content"]))
-    active.seen_chunks += 1
-    if active.seen_chunks < active.expected_chunks:
-        return active
-
-    active.handle.close()
-    if active.mode is not None:
-        os.chmod(active.handle.name, active.mode)
-    return None
-
-
-def write_symlink(root: Path, record: dict[str, Any], no_symlinks: bool) -> None:
-    target = safe_output_path(root, record_path(record))
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if no_symlinks:
-        target.write_text(str(record["target"]) + "\n", encoding="utf-8")
-        return
-    os.symlink(str(record["target"]), target)
-
-
-def write_records_from_archive(
-    archive_path: Path,
-    root: Path,
-    version: int,
-    no_symlinks: bool,
-) -> None:
-    dir_modes: list[tuple[Path, int]] = []
-    active_file: ActiveWrite | None = None
-
-    try:
-        records_iter = read_json_lines(archive_path)
-        next(records_iter)
-        for _line_number, record in records_iter:
-            record_type = record.get("type")
-            if record_type == "dir":
-                write_dir(root, record, dir_modes)
-            elif record_type == "symlink":
-                write_symlink(root, record, no_symlinks)
-            elif record_type == "file":
-                if version == 1:
-                    write_file_v1(root, record)
-                else:
-                    active_file = start_file_v2(root, record)
-            elif record_type == "chunk":
-                active_file = write_chunk(record, active_file)
-            elif record_type == "end":
-                break
-
-        if active_file is not None:
-            raise ValueError(f"{active_file.path}: incomplete chunk stream")
-    finally:
-        if active_file is not None:
-            active_file.handle.close()
-
-    for path, mode in sorted(dir_modes, key=lambda item: len(item[0].parts), reverse=True):
-        os.chmod(path, mode)
+def load_and_validate_archive(archive_path: Path) -> ArchiveManifest:
+    return process_archive(archive_path, collect_records=True)
 
 
 def ensure_output_replaceable(output_dir: Path, overwrite: bool) -> None:
@@ -534,8 +513,8 @@ def restore_archive(
     verify_only: bool,
     no_symlinks: bool,
 ) -> tuple[int, int]:
-    manifest = load_and_validate_archive(archive_path)
     if verify_only:
+        manifest = process_archive(archive_path)
         return manifest.entries, manifest.files
 
     output_dir = absolute_path(output_dir)
@@ -549,10 +528,9 @@ def restore_archive(
         tempfile.mkdtemp(prefix=f".{output_dir.name}.restore-", dir=output_dir.parent)
     )
     try:
-        write_records_from_archive(
-            archive_path=archive_path,
-            root=staging_dir,
-            version=manifest.version,
+        manifest = process_archive(
+            archive_path,
+            write_root=staging_dir,
             no_symlinks=no_symlinks,
         )
         replace_output_with_staging(staging_dir, output_dir, overwrite)
@@ -577,7 +555,7 @@ def main() -> int:
             verify_only=args.verify_only,
             no_symlinks=args.no_symlinks,
         )
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, FileExistsError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
