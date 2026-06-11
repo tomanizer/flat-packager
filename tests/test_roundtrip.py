@@ -427,6 +427,43 @@ class RoundTripTests(unittest.TestCase):
 
         self.assertFalse(output.exists())
 
+    def test_auto_text_encoding_stores_source_as_readable_utf8(self) -> None:
+        source = self.work_dir / "source"
+        archive = self.work_dir / "repo.flat.txt"
+        restored = self.work_dir / "restored"
+        source.mkdir()
+        (source / "hello.py").write_text("def greet():\n    return 'hi'\n", encoding="utf-8")
+        (source / "data.bin").write_bytes(bytes(range(256)))
+
+        build_archive(
+            root=source,
+            output_path=archive,
+            source_label=str(source),
+            tracked_only=False,
+            include_git=False,
+            exclude_patterns=[],
+            max_file_bytes=None,
+            text_encoding="auto",
+        )
+
+        archive_text = archive.read_text(encoding="utf-8")
+        self.assertIn('"encoding":"utf8"', archive_text)
+        self.assertIn("def greet():", archive_text)
+        self.assertIn('"encoding":"base64-chunks"', archive_text)
+
+        restore_archive(
+            archive_path=archive,
+            output_dir=restored,
+            overwrite=False,
+            verify_only=False,
+            no_symlinks=False,
+        )
+        self.assertEqual(
+            (restored / "hello.py").read_text(encoding="utf-8"),
+            "def greet():\n    return 'hi'\n",
+        )
+        self.assertEqual((restored / "data.bin").read_bytes(), bytes(range(256)))
+
     def test_remote_clone_options_are_passed_to_git(self) -> None:
         with patch("flat_packager.pack.subprocess.run") as run:
             run.return_value = subprocess.CompletedProcess(args=[], returncode=0)

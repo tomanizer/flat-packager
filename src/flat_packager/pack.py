@@ -23,6 +23,7 @@ from .archive import (
     emit_json_line,
     open_archive_for_write,
 )
+from .text_encoding import TEXT_ENCODING_CHOICES, should_store_as_utf8
 
 
 def parse_args() -> argparse.Namespace:
@@ -96,6 +97,16 @@ def parse_args() -> argparse.Namespace:
         choices=("auto", "none", "gzip"),
         default="auto",
         help="Compress archive output. 'auto' uses gzip for .gz output paths.",
+    )
+    parser.add_argument(
+        "--text-encoding",
+        choices=sorted(TEXT_ENCODING_CHOICES),
+        default="base64",
+        help=(
+            "How to store file contents. 'base64' always encodes binary-safe base64. "
+            "'auto' stores known text files as readable UTF-8 JSON strings. "
+            "'utf8' stores any valid UTF-8 file as readable text."
+        ),
     )
     return parser.parse_args()
 
@@ -273,21 +284,39 @@ def validate_regular_file(path: Path, rel: str, max_file_bytes: int | None) -> o
     return metadata
 
 
-def file_record_v1(root: Path, path: Path, max_file_bytes: int | None) -> dict[str, object]:
+def inline_file_record(
+    root: Path,
+    path: Path,
+    max_file_bytes: int | None,
+    text_encoding: str,
+) -> dict[str, object]:
     rel = safe_relative_path(root, path)
     metadata = validate_regular_file(path, rel, max_file_bytes)
     mode = stat.S_IMODE(metadata.st_mode)
-    size = metadata.st_size
     content = path.read_bytes()
-    return {
+    record: dict[str, object] = {
         "type": "file",
         "path": rel,
         "mode": mode,
-        "size": size,
+        "size": len(content),
         "sha256": hashlib.sha256(content).hexdigest(),
-        "encoding": "base64",
-        "content": base64.b64encode(content).decode("ascii"),
     }
+    if should_store_as_utf8(rel, content, text_encoding):
+        record["encoding"] = "utf8"
+        record["content"] = content.decode("utf-8")
+    else:
+        record["encoding"] = "base64"
+        record["content"] = base64.b64encode(content).decode("ascii")
+    return record
+
+
+def file_record_v1(
+    root: Path,
+    path: Path,
+    max_file_bytes: int | None,
+    text_encoding: str = "base64",
+) -> dict[str, object]:
+    return inline_file_record(root, path, max_file_bytes, text_encoding)
 
 
 def hash_file(path: Path, chunk_size: int) -> str:
@@ -296,6 +325,47 @@ def hash_file(path: Path, chunk_size: int) -> str:
         for chunk in iter(lambda: handle.read(chunk_size), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def emit_file_records(
+    handle,
+    root: Path,
+    path: Path,
+    max_file_bytes: int | None,
+    format_version: int,
+    chunk_size: int,
+    text_encoding: str,
+) -> int:
+    rel = safe_relative_path(root, path)
+    metadata = validate_regular_file(path, rel, max_file_bytes)
+    content = path.read_bytes()
+
+    if should_store_as_utf8(rel, content, text_encoding):
+        emit_json_line(handle, inline_file_record(root, path, max_file_bytes, text_encoding))
+        return 0
+
+    if format_version == 1:
+        emit_json_line(
+            handle,
+            {
+                "type": "file",
+                "path": rel,
+                "mode": stat.S_IMODE(metadata.st_mode),
+                "size": len(content),
+                "sha256": hashlib.sha256(content).hexdigest(),
+                "encoding": "base64",
+                "content": base64.b64encode(content).decode("ascii"),
+            },
+        )
+        return 0
+
+    return emit_file_records_v2(
+        handle,
+        root,
+        path,
+        max_file_bytes,
+        chunk_size,
+    )
 
 
 def emit_file_records_v2(
@@ -367,11 +437,14 @@ def build_archive(
     format_version: int = ARCHIVE_VERSION,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     compression: str = "auto",
+    text_encoding: str = "base64",
 ) -> tuple[int, int]:
     if format_version not in (1, 2):
         raise ValueError(f"unsupported archive format version: {format_version}")
     if chunk_size <= 0:
         raise ValueError("--chunk-size must be greater than zero")
+    if text_encoding not in TEXT_ENCODING_CHOICES:
+        raise ValueError(f"unsupported text encoding mode: {text_encoding}")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -386,6 +459,8 @@ def build_archive(
     }
     if format_version == 2:
         header["chunk_size"] = chunk_size
+    if text_encoding != "base64":
+        header["text_encoding"] = text_encoding
 
     entry_count = 0
     file_count = 0
@@ -417,21 +492,18 @@ def build_archive(
                 symlink_count += 1
                 emit_json_line(handle, record)
             else:
-                if format_version == 1:
-                    record = file_record_v1(root, path, max_file_bytes)
-                    byte_count += int(record["size"])
-                    emit_json_line(handle, record)
-                else:
-                    rel = safe_relative_path(root, path)
-                    metadata = validate_regular_file(path, rel, max_file_bytes)
-                    byte_count += metadata.st_size
-                    chunk_count += emit_file_records_v2(
-                        handle,
-                        root,
-                        path,
-                        max_file_bytes,
-                        chunk_size,
-                    )
+                rel = safe_relative_path(root, path)
+                metadata = validate_regular_file(path, rel, max_file_bytes)
+                byte_count += metadata.st_size
+                chunk_count += emit_file_records(
+                    handle,
+                    root,
+                    path,
+                    max_file_bytes,
+                    format_version,
+                    chunk_size,
+                    text_encoding,
+                )
                 file_count += 1
             entry_count += 1
 
@@ -476,6 +548,7 @@ def main() -> int:
             format_version=int(args.format_version),
             chunk_size=args.chunk_size,
             compression=args.compress,
+            text_encoding=args.text_encoding,
         )
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)

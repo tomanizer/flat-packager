@@ -83,7 +83,28 @@ Useful options:
 flat-pack /path/to/repo repo.flat.txt --exclude "node_modules/*"
 flat-pack /path/to/repo repo.flat.txt --max-file-bytes 10485760
 flat-pack /path/to/repo repo.flat.txt --include-git
+flat-pack /path/to/repo repo.flat.txt --text-encoding auto
 ```
+
+## Text Encoding
+
+By default every file is stored as base64 (binary-safe). For human-readable
+archives, use `--text-encoding auto` to store known text files such as `.py`,
+`.md`, `.yaml`, and `.json` as plain UTF-8 JSON strings:
+
+```bash
+flat-pack /path/to/repo repo.flat.txt --text-encoding auto --compress none
+```
+
+In the archive, text files look like:
+
+```json
+{"encoding":"utf8","path":"src/app.py","content":"def main():\n    ..."}
+```
+
+Binary files still use base64 chunks. Use `--text-encoding utf8` to store any
+valid UTF-8 file as readable text. The default `--text-encoding base64` keeps
+every file base64-encoded for maximum compatibility.
 
 ## Format and Compression
 
@@ -178,8 +199,9 @@ written as text files instead.
 
 ## Limitations
 
-- File contents are base64 encoded, so archives are larger than raw file bytes.
-  Use gzip compression when archive size matters.
+- With the default `--text-encoding base64`, file contents are base64 encoded,
+  so archives are larger than raw file bytes. Use `--text-encoding auto` for
+  readable source text, or gzip compression when archive size matters.
 - Legacy format version 1 stores each file as one JSON record and is
   memory-heavy for large files. Version 2 is chunked and is the default.
 - Remote GitHub packing depends on local `git` and whatever authentication your

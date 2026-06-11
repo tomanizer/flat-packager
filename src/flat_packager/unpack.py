@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .archive import ARCHIVE_KIND, SUPPORTED_ARCHIVE_VERSIONS, read_json_lines
+from .content import file_content_bytes, validate_inline_file_record
 
 
 ArchiveRecord = tuple[int, dict[str, Any]]
@@ -140,25 +141,14 @@ def decode_base64(path: str, content: Any) -> bytes:
         raise ValueError(f"{path}: invalid base64 content") from exc
 
 
-def process_file_v1(
+def process_inline_file(
     record: dict[str, Any],
     write_root: Path | None,
 ) -> int:
     path = record_path(record)
     validate_mode(record)
-    if record.get("encoding") != "base64":
-        raise ValueError(f"{path}: unsupported encoding {record.get('encoding')}")
-
-    content = decode_base64(path, record.get("content"))
-    expected_size = record.get("size")
-    if not isinstance(expected_size, int) or expected_size < 0:
-        raise ValueError(f"{path}: invalid size {expected_size!r}")
-    if len(content) != expected_size:
-        raise ValueError(f"{path}: size mismatch")
-
-    digest = hashlib.sha256(content).hexdigest()
-    if digest != record.get("sha256"):
-        raise ValueError(f"{path}: sha256 mismatch")
+    expected_size = validate_inline_file_record(record)
+    content = file_content_bytes(path, record)
 
     if write_root is not None:
         target = safe_output_path(write_root, path)
@@ -169,6 +159,13 @@ def process_file_v1(
             os.chmod(target, mode)
 
     return expected_size
+
+
+def process_file_v1(
+    record: dict[str, Any],
+    write_root: Path | None,
+) -> int:
+    return process_inline_file(record, write_root)
 
 
 def start_active_file(
@@ -405,11 +402,16 @@ def process_archive(
                         process_dir_record(record, write_root, dir_modes)
                         dirs += 1
                     elif record_type == "file":
-                        if version == 1:
-                            bytes_count += process_file_v1(record, write_root)
-                        else:
+                        encoding = record.get("encoding")
+                        if version == 1 or encoding in {"base64", "utf8"}:
+                            bytes_count += process_inline_file(record, write_root)
+                        elif encoding == "base64-chunks":
                             active_file = start_active_file(record, write_root)
                             bytes_count += int(record["size"])
+                        else:
+                            raise ValueError(
+                                f"{path}: unsupported file encoding {encoding!r}"
+                            )
                         files += 1
                     else:
                         process_symlink_record(record, write_root, no_symlinks)

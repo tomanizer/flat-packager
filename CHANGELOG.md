@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.4.1] - 2026-06-11
+
+### Added
+
+- `--text-encoding auto|utf8|base64` for `flat-pack`
+- Known text files (`.py`, `.md`, `.yaml`, `.json`, etc.) can be stored as
+  readable UTF-8 JSON strings instead of base64
+- Binary files continue to use base64 chunks in v2 archives
+
 ## [0.4.0] - 2026-06-11
 
 ### Added
