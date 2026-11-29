@@ -136,6 +136,25 @@ def parse_args() -> argparse.Namespace:
         help="Do a full clone instead of the default depth-1 clone for remote repositories.",
     )
     parser.add_argument(
+        "--output-format",
+        choices=("jsonl", "markdown"),
+        default="jsonl",
+        help=(
+            "'jsonl' (default) writes a restorable archive. 'markdown' writes a "
+            "one-way, human/LLM-readable export (file tree plus fenced file "
+            "bodies; binaries summarised) that flat-unpack cannot restore."
+        ),
+    )
+    parser.add_argument(
+        "--no-default-excludes",
+        dest="default_excludes",
+        action="store_false",
+        help=(
+            "Markdown output only: include lockfiles, dependency and build "
+            "directories, and minified files, which are skipped by default."
+        ),
+    )
+    parser.add_argument(
         "--format-version",
         choices=("1", "2"),
         default=str(ARCHIVE_VERSION),
@@ -274,7 +293,12 @@ def is_output_file(path: Path, output_path: Path) -> bool:
         return False
 
 
-def record_skipped(rel: str, patterns: Sequence[str], skipped: set[str] | None) -> bool:
+def record_skipped(
+    rel: str,
+    patterns: Sequence[str],
+    skipped: set[str] | None,
+    is_dir: bool = False,
+) -> bool:
     """If a default-exclude pattern matches ``rel``, note the top-most match."""
     if not patterns or not matches_any(rel, patterns):
         return False
@@ -283,7 +307,8 @@ def record_skipped(rel: str, patterns: Sequence[str], skipped: set[str] | None) 
         for index in range(1, len(parts) + 1):
             prefix = "/".join(parts[:index])
             if matches_any(prefix, patterns):
-                skipped.add(prefix if index == len(parts) else prefix + "/")
+                is_leaf = index == len(parts)
+                skipped.add(prefix + ("/" if is_dir or not is_leaf else ""))
                 break
     return True
 
@@ -483,7 +508,7 @@ def walked_paths(
                 continue
             if ignored and rel in ignored:
                 continue
-            if record_skipped(rel, default_excludes, skipped):
+            if record_skipped(rel, default_excludes, skipped, is_dir=True):
                 continue
             if path.is_symlink():
                 symlink_dirs.append(path)
@@ -970,6 +995,26 @@ def main() -> int:
             raise SystemExit(f"source is not a directory: {root}")
 
         output_path = Path(args.output).expanduser().resolve()
+        if args.output_format == "markdown":
+            from .markdown import build_markdown
+
+            entries, files = build_markdown(
+                root=root,
+                output_path=output_path,
+                source_label=args.source,
+                tracked_only=args.tracked_only,
+                include_git=args.include_git,
+                exclude_patterns=args.exclude,
+                max_file_bytes=args.max_file_bytes,
+                compression=args.compress,
+                respect_gitignore=args.respect_gitignore,
+                fail_on_secrets=args.fail_on_secrets,
+                include_patterns=args.include,
+                subdir=args.subdir,
+                default_excludes=args.default_excludes,
+            )
+            print(f"wrote {output_path} (markdown, {entries} entries, {files} files)")
+            return 0
         entries, files = build_archive(
             root=root,
             output_path=output_path,

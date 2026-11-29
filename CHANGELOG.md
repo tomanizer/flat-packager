@@ -24,6 +24,11 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- `--output-format markdown`: a one-way, readable export for reading code or
+  for LLM context. It contains a file tree and fenced file bodies, and lists
+  binary and large files as size and SHA-256 only. By default it skips
+  lockfiles, dependency and build directories, and minified files (turn this
+  off with `--no-default-excludes`). The restore tools reject these exports.
 - `--include GLOB` (repeatable) to pack only matching paths. It uses the same
   gitignore-style syntax as `--exclude`, which is applied afterwards.
 - `--subdir PATH` to pack a single directory. Archive paths stay relative to

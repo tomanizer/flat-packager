@@ -12,6 +12,8 @@ ARCHIVE_KIND = "repo-flat-archive"
 ARCHIVE_VERSION = 2
 SUPPORTED_ARCHIVE_VERSIONS = {1, 2}
 DEFAULT_CHUNK_SIZE = 1024 * 1024
+# First line of a one-way Markdown export (flat-pack --output-format markdown).
+MARKDOWN_MARKER = "<!-- flat-pack markdown export"
 
 
 def detect_archive_compression(path: Path) -> str:
@@ -63,6 +65,12 @@ def read_json_lines(archive_path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
             stripped = line.strip()
             if not stripped:
                 continue
+            if line_number == 1 and stripped.startswith(MARKDOWN_MARKER):
+                raise ValueError(
+                    f"{archive_path} is a flat-pack Markdown export "
+                    "(--output-format markdown); it is one-way and cannot be restored, "
+                    "inspected or verified"
+                )
             try:
                 payload = json.loads(stripped)
             except json.JSONDecodeError as exc:
