@@ -304,8 +304,11 @@ def build_markdown(
 
     skipped: set[str] = set()
     entries: list[Entry] = []
+    # Open first: if opening fails (e.g. an existing read-only file), there is
+    # nothing of ours to clean up and the existing file must be left alone.
+    handle = open_archive_for_write(output_path, compression=compression)
     try:
-        with open_archive_for_write(output_path, compression=compression) as handle:
+        with handle:
             for path in select_paths(
                 root,
                 output_path,

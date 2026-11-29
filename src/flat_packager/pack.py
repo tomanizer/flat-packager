@@ -631,6 +631,7 @@ def emit_file_records(
     chunk_size: int,
     text_encoding: str,
     max_inline_text_bytes: int = DEFAULT_MAX_INLINE_TEXT_BYTES,
+    spool_dir: Path | None = None,
 ) -> tuple[int, int]:
     """Write the records for one regular file and return (chunks, bytes).
 
@@ -679,7 +680,7 @@ def emit_file_records(
         else:
             blocks = iter(lambda: read_up_to(fd, chunk_size), b"")
 
-        return emit_chunked_file(handle, fd, before, rel, mode, blocks)
+        return emit_chunked_file(handle, fd, before, rel, mode, blocks, spool_dir)
     finally:
         os.close(fd)
 
@@ -691,18 +692,26 @@ def emit_chunked_file(
     rel: str,
     mode: int,
     blocks: Iterator[bytes],
+    spool_dir: Path | None = None,
 ) -> tuple[int, int]:
     """Hash while spooling chunk records, then write the header and chunks.
 
     The v2 header carries the whole-file hash before its chunks, so chunk
     lines are spooled (in memory up to a limit, then on disk) until the hash
     is known. This keeps the v2 format unchanged and the file read once.
+    ``spool_dir`` should be on the same filesystem as the output archive:
+    the default temp dir is often a RAM-backed tmpfs, which would defeat the
+    point of spilling large files to disk.
     """
     expected = before.st_size
     digest = hashlib.sha256()
     total = 0
     chunk_count = 0
-    with tempfile.SpooledTemporaryFile(max_size=_SPOOL_MEMORY_BYTES, mode="w+b") as spool:
+    with tempfile.SpooledTemporaryFile(
+        max_size=_SPOOL_MEMORY_BYTES,
+        mode="w+b",
+        dir=None if spool_dir is None else str(spool_dir),
+    ) as spool:
         for block in blocks:
             total += len(block)
             if total > expected:
@@ -914,8 +923,11 @@ def build_archive(
     chunk_count = 0
     byte_count = 0
 
+    # Open first: if opening fails (e.g. an existing read-only file), there is
+    # nothing of ours to clean up and the existing file must be left alone.
+    handle = open_archive_for_write(output_path, compression=compression)
     try:
-        with open_archive_for_write(output_path, compression=compression) as handle:
+        with handle:
             emit_json_line(handle, header)
 
             paths = select_paths(
@@ -956,6 +968,7 @@ def build_archive(
                         chunk_size,
                         text_encoding,
                         max_inline_text_bytes,
+                        spool_dir=output_path.parent,
                     )
                     chunk_count += chunks
                     byte_count += size
