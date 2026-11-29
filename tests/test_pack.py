@@ -459,6 +459,35 @@ class GitignoreTests(PackTestCase):
         pack(self.source, self.archive, respect_gitignore=True)
         self.assertIn("a.txt", archive_paths(self.archive))
 
+    def test_enclosing_repo_that_ignores_everything_does_not_drop_files(self) -> None:
+        # A home-directory dotfiles repo commonly ignores everything. A project
+        # below it that is not part of that repo must still be packed in full.
+        home = self.work_dir / "home"
+        project = home / "project"
+        (project / "src").mkdir(parents=True)
+        (project / "src" / "a.py").write_text("a\n")
+        (project / "README.md").write_text("r\n")
+        self.init_git_repo(home)
+        for rules in ("*\n", "*\n!*/\n"):
+            with self.subTest(rules=rules):
+                (home / ".gitignore").write_text(rules)
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    pack(project, self.archive, respect_gitignore=True)
+                paths = archive_paths(self.archive)
+                self.assertIn("src/a.py", paths)
+                self.assertIn("README.md", paths)
+                self.assertIn("not applying", stderr.getvalue())
+
+    def test_tracked_subdirectory_of_repo_respects_gitignore(self) -> None:
+        self.make_repo()
+        git(self.source, "add", "src/app.py", "src/.gitignore")
+        git(self.source, "commit", "-q", "-m", "init")
+        pack(self.source / "src", self.archive, respect_gitignore=True)
+        paths = archive_paths(self.archive)
+        self.assertIn("app.py", paths)
+        self.assertNotIn("generated", paths)
+
     def test_cli_respects_gitignore_by_default(self) -> None:
         from flat_packager.pack import main as pack_main
 

@@ -311,6 +311,31 @@ def gitignored_paths(root: Path) -> set[str] | None:
     if check.returncode != 0 or check.stdout.strip() != b"true":
         return None
 
+    toplevel = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    toplevel_path = toplevel.stdout.decode("utf-8", errors="surrogateescape").strip()
+    if toplevel.returncode != 0 or not toplevel_path:
+        return None
+    if Path(toplevel_path).resolve() != root.resolve():
+        # The source is a subdirectory of an enclosing repository. Only apply
+        # that repository's ignore rules if the source is actually part of it;
+        # otherwise (e.g. a project under a home-directory dotfiles repo that
+        # ignores '*') they could silently drop every file.
+        tracked = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", "--", "."],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        if tracked.returncode != 0 or not tracked.stdout:
+            warn(
+                f"source is inside the git repository at {toplevel_path} but has no "
+                "tracked files there; not applying its .gitignore rules"
+            )
+            return None
+
     try:
         result = subprocess.run(
             [
@@ -332,11 +357,15 @@ def gitignored_paths(root: Path) -> set[str] | None:
         message = exc.stderr.decode("utf-8", errors="replace").strip()
         raise ValueError(f"git ls-files failed while reading .gitignore rules: {message}") from exc
 
-    return {
+    ignored = {
         raw.decode("utf-8", errors="surrogateescape").rstrip("/")
         for raw in result.stdout.split(b"\0")
         if raw
     }
+    if "." in ignored:
+        warn("the source directory itself is ignored by git; not applying .gitignore rules")
+        return None
+    return ignored
 
 
 def walked_paths(

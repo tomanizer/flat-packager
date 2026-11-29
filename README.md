@@ -74,7 +74,10 @@ By default, `flat-pack` packs every file and directory under the source except
 `.git`. When the source is a git working tree, it also skips everything git
 ignores (`.gitignore`, `.git/info/exclude` and your global excludes), the same
 files `git status` hides. Tracked files are always included, even if they match
-an ignore rule. To pack ignored files as well:
+an ignore rule. This only applies when the source is the top level of a
+repository, or a directory with files tracked in it. A plain directory that
+happens to sit inside another repository, such as a home-directory dotfiles
+repo, is packed in full, with a warning. To pack ignored files as well:
 
 ```bash
 flat-pack /path/to/repo repo.flat.txt --no-gitignore
