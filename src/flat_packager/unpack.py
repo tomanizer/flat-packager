@@ -18,7 +18,6 @@ from typing import Any
 from .archive import ARCHIVE_KIND, SUPPORTED_ARCHIVE_VERSIONS, read_json_lines
 from .content import file_content_bytes, validate_inline_file_record
 
-
 ArchiveRecord = tuple[int, dict[str, Any]]
 
 O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
@@ -543,8 +542,10 @@ def process_archive(
             active_file.handle.close()
 
     if write_root is not None:
-        for path, mode in sorted(dir_modes, key=lambda item: len(item[0].parts), reverse=True):
-            os.chmod(path, mode)
+        for dir_path, mode in sorted(
+            dir_modes, key=lambda item: len(item[0].parts), reverse=True
+        ):
+            os.chmod(dir_path, mode)
 
     return ArchiveManifest(
         header=header,
@@ -624,17 +625,18 @@ def restore_archive(
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     ensure_output_replaceable(output_dir, overwrite)
 
-    staging_dir: Path | None = Path(
+    staging_path = Path(
         tempfile.mkdtemp(prefix=f".{output_dir.name}.restore-", dir=output_dir.parent)
     )
+    staging_dir: Path | None = staging_path
     try:
         manifest = process_archive(
             archive_path,
-            write_root=staging_dir,
+            write_root=staging_path,
             no_symlinks=no_symlinks,
             preserve_special_bits=preserve_special_bits,
         )
-        replace_output_with_staging(staging_dir, output_dir, overwrite)
+        replace_output_with_staging(staging_path, output_dir, overwrite)
         staging_dir = None
     finally:
         if staging_dir is not None and path_exists(staging_dir):

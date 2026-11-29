@@ -12,13 +12,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from flat_packager.archive import ARCHIVE_KIND, emit_json_line, read_json_lines
 from flat_packager.inspect import inspect_data
 from flat_packager.pack import build_archive, prepare_source
-from flat_packager.unpack import load_and_validate_archive, main as unpack_main, restore_archive
+from flat_packager.unpack import load_and_validate_archive, restore_archive
+from flat_packager.unpack import main as unpack_main
 
 
 def file_record(path: str, content: bytes) -> dict[str, object]:

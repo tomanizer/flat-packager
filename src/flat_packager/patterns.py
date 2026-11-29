@@ -16,9 +16,9 @@ Semantics, applied to archive-relative POSIX paths such as ``pkg/src/a.py``:
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Iterable
 
 
 def _translate_component(component: str) -> str:
