@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
+- With `--text-encoding auto|utf8`, only text files up to 4 MiB are stored
+  inline as UTF-8. Larger files are stored as base64 chunks (format v2).
 - `--exclude` now uses gitignore-style matching. A pattern without `/`
   (`node_modules`, `*.pyc`) matches at any depth. A pattern with `/` is
   anchored to the repo root. `*` no longer matches across `/` (use `**`).
@@ -13,6 +15,14 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Packing now uses bounded memory for format version 2. Files are opened and
+  read once, with the hash computed while chunks are written. Previously every
+  file was read fully into memory and read two or three times.
+- A file that changes while it is being packed now fails with a clear
+  "changed while packing" error instead of producing an archive whose header
+  hash, size and chunks disagree.
+- Packing opens files with `O_NOFOLLOW`, so a file swapped for a symlink
+  mid-pack is rejected rather than followed.
 - `--tracked-only` no longer crashes on tracked files deleted from the working
   tree; they are skipped with a warning.
 - `--tracked-only` now includes the files of checked-out submodules instead of

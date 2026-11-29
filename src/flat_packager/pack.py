@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import errno
 import hashlib
 import os
 import shutil
@@ -13,7 +14,7 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, Iterator
+from typing import Iterable, Iterator, TextIO
 from urllib.parse import urlsplit
 
 from .archive import (
@@ -21,10 +22,24 @@ from .archive import (
     ARCHIVE_VERSION,
     DEFAULT_CHUNK_SIZE,
     emit_json_line,
+    encode_json_line,
     open_archive_for_write,
 )
 from .patterns import matches_any, validate_patterns
-from .text_encoding import TEXT_ENCODING_CHOICES, should_store_as_utf8
+from .text_encoding import TEXT_ENCODING_CHOICES, path_looks_like_text, should_store_as_utf8
+
+# Text files up to this size may be stored inline as UTF-8; larger files are
+# always chunked so packing never holds a large file in memory.
+DEFAULT_MAX_INLINE_TEXT_BYTES = 4 * 1024 * 1024
+# Chunk records for one file are buffered in memory up to this size, then on disk.
+_SPOOL_MEMORY_BYTES = 4 * 1024 * 1024
+_READ_BLOCK_BYTES = 1024 * 1024
+_SOURCE_OPEN_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_NONBLOCK", 0)
+    | getattr(os, "O_BINARY", 0)
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -331,8 +346,11 @@ def symlink_record(root: Path, path: Path) -> dict[str, object]:
     }
 
 
-def validate_regular_file(path: Path, rel: str, max_file_bytes: int | None) -> os.stat_result:
-    metadata = path.lstat()
+def validate_regular_file(
+    metadata: os.stat_result,
+    rel: str,
+    max_file_bytes: int | None,
+) -> None:
     if stat.S_ISLNK(metadata.st_mode):
         raise ValueError(f"expected regular file, got symlink: {rel}")
 
@@ -343,140 +361,167 @@ def validate_regular_file(path: Path, rel: str, max_file_bytes: int | None) -> o
     if max_file_bytes is not None and size > max_file_bytes:
         raise ValueError(f"{rel} is {size} bytes, above --max-file-bytes")
 
-    return metadata
+
+def changed_while_packing(rel: str) -> ValueError:
+    return ValueError(
+        f"{rel} changed while packing; retry when it is not being modified "
+        "or exclude it with --exclude"
+    )
 
 
-def inline_file_record(
-    root: Path,
-    path: Path,
-    max_file_bytes: int | None,
-    text_encoding: str,
-) -> dict[str, object]:
-    rel = safe_relative_path(root, path)
-    metadata = validate_regular_file(path, rel, max_file_bytes)
-    mode = stat.S_IMODE(metadata.st_mode)
-    content = path.read_bytes()
-    record: dict[str, object] = {
-        "type": "file",
-        "path": rel,
-        "mode": mode,
-        "size": len(content),
-        "sha256": hashlib.sha256(content).hexdigest(),
-    }
-    if should_store_as_utf8(rel, content, text_encoding):
-        record["encoding"] = "utf8"
-        record["content"] = content.decode("utf-8")
-    else:
-        record["encoding"] = "base64"
-        record["content"] = base64.b64encode(content).decode("ascii")
-    return record
+def open_source_file(path: Path, rel: str) -> int:
+    try:
+        return os.open(path, _SOURCE_OPEN_FLAGS)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f"expected regular file, got symlink: {rel}") from exc
+        raise
 
 
-def file_record_v1(
-    root: Path,
-    path: Path,
-    max_file_bytes: int | None,
-    text_encoding: str = "base64",
-) -> dict[str, object]:
-    return inline_file_record(root, path, max_file_bytes, text_encoding)
+def read_up_to(fd: int, limit: int) -> bytes:
+    """Read until ``limit`` bytes or EOF, whichever comes first."""
+    parts: list[bytes] = []
+    remaining = limit
+    while remaining > 0:
+        data = os.read(fd, min(remaining, _READ_BLOCK_BYTES))
+        if not data:
+            break
+        parts.append(data)
+        remaining -= len(data)
+    return b"".join(parts)
 
 
-def hash_file(path: Path, chunk_size: int) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(chunk_size), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+def ensure_unchanged(fd: int, before: os.stat_result, rel: str) -> None:
+    after = os.fstat(fd)
+    if after.st_size != before.st_size or after.st_mtime_ns != before.st_mtime_ns:
+        raise changed_while_packing(rel)
+
+
+def is_text_candidate(rel: str, text_encoding: str) -> bool:
+    if text_encoding == "base64":
+        return False
+    return text_encoding == "utf8" or path_looks_like_text(rel)
 
 
 def emit_file_records(
-    handle,
+    handle: TextIO,
     root: Path,
     path: Path,
     max_file_bytes: int | None,
     format_version: int,
     chunk_size: int,
     text_encoding: str,
-) -> int:
+    max_inline_text_bytes: int = DEFAULT_MAX_INLINE_TEXT_BYTES,
+) -> tuple[int, int]:
+    """Write the records for one regular file and return (chunks, bytes).
+
+    The source file is opened once and read once. Size and hashes are derived
+    from the bytes actually read, and a file that changes while it is read
+    fails with a clear error instead of producing an inconsistent archive.
+    Only inline records (format v1, or UTF-8 text up to
+    ``max_inline_text_bytes``) hold a whole file in memory.
+    """
     rel = safe_relative_path(root, path)
-    metadata = validate_regular_file(path, rel, max_file_bytes)
-    content = path.read_bytes()
+    fd = open_source_file(path, rel)
+    try:
+        before = os.fstat(fd)
+        validate_regular_file(before, rel, max_file_bytes)
+        mode = stat.S_IMODE(before.st_mode)
+        expected = before.st_size
 
-    if should_store_as_utf8(rel, content, text_encoding):
-        emit_json_line(handle, inline_file_record(root, path, max_file_bytes, text_encoding))
-        return 0
+        text_candidate = is_text_candidate(rel, text_encoding)
+        if format_version == 1 or (text_candidate and expected <= max_inline_text_bytes):
+            content = read_up_to(fd, expected + 1)
+            if len(content) != expected:
+                raise changed_while_packing(rel)
+            ensure_unchanged(fd, before, rel)
+            digest = hashlib.sha256(content).hexdigest()
+            record: dict[str, object] = {
+                "type": "file",
+                "path": rel,
+                "mode": mode,
+                "size": expected,
+                "sha256": digest,
+            }
+            if should_store_as_utf8(rel, content, text_encoding):
+                record["encoding"] = "utf8"
+                record["content"] = content.decode("utf-8")
+                emit_json_line(handle, record)
+                return 0, expected
+            if format_version == 1:
+                record["encoding"] = "base64"
+                record["content"] = base64.b64encode(content).decode("ascii")
+                emit_json_line(handle, record)
+                return 0, expected
+            blocks: Iterator[bytes] = (
+                content[offset : offset + chunk_size]
+                for offset in range(0, len(content), chunk_size)
+            )
+        else:
+            blocks = iter(lambda: read_up_to(fd, chunk_size), b"")
 
-    if format_version == 1:
+        return emit_chunked_file(handle, fd, before, rel, mode, blocks)
+    finally:
+        os.close(fd)
+
+
+def emit_chunked_file(
+    handle: TextIO,
+    fd: int,
+    before: os.stat_result,
+    rel: str,
+    mode: int,
+    blocks: Iterator[bytes],
+) -> tuple[int, int]:
+    """Hash while spooling chunk records, then write the header and chunks.
+
+    The v2 header carries the whole-file hash before its chunks, so chunk
+    lines are spooled (in memory up to a limit, then on disk) until the hash
+    is known. This keeps the v2 format unchanged and the file read once.
+    """
+    expected = before.st_size
+    digest = hashlib.sha256()
+    total = 0
+    chunk_count = 0
+    with tempfile.SpooledTemporaryFile(max_size=_SPOOL_MEMORY_BYTES, mode="w+b") as spool:
+        for block in blocks:
+            total += len(block)
+            if total > expected:
+                raise changed_while_packing(rel)
+            digest.update(block)
+            line = encode_json_line(
+                {
+                    "type": "chunk",
+                    "path": rel,
+                    "index": chunk_count,
+                    "size": len(block),
+                    "sha256": hashlib.sha256(block).hexdigest(),
+                    "content": base64.b64encode(block).decode("ascii"),
+                }
+            )
+            spool.write(line.encode("utf-8"))
+            chunk_count += 1
+        if total != expected:
+            raise changed_while_packing(rel)
+        ensure_unchanged(fd, before, rel)
+
         emit_json_line(
             handle,
             {
                 "type": "file",
                 "path": rel,
-                "mode": stat.S_IMODE(metadata.st_mode),
-                "size": len(content),
-                "sha256": hashlib.sha256(content).hexdigest(),
-                "encoding": "base64",
-                "content": base64.b64encode(content).decode("ascii"),
+                "mode": mode,
+                "size": total,
+                "sha256": digest.hexdigest(),
+                "encoding": "base64-chunks",
+                "chunks": chunk_count,
             },
         )
-        return 0
+        spool.seek(0)
+        for line in spool:
+            handle.write(line.decode("utf-8"))
 
-    return emit_file_records_v2(
-        handle,
-        root,
-        path,
-        max_file_bytes,
-        chunk_size,
-    )
-
-
-def emit_file_records_v2(
-    handle,
-    root: Path,
-    path: Path,
-    max_file_bytes: int | None,
-    chunk_size: int,
-) -> int:
-    rel = safe_relative_path(root, path)
-    metadata = validate_regular_file(path, rel, max_file_bytes)
-    mode = stat.S_IMODE(metadata.st_mode)
-    size = metadata.st_size
-    chunks = 0 if size == 0 else (size + chunk_size - 1) // chunk_size
-    digest = hash_file(path, chunk_size)
-
-    emit_json_line(
-        handle,
-        {
-            "type": "file",
-            "path": rel,
-            "mode": mode,
-            "size": size,
-            "sha256": digest,
-            "encoding": "base64-chunks",
-            "chunks": chunks,
-        },
-    )
-
-    chunk_count = 0
-    with path.open("rb") as file_handle:
-        while True:
-            chunk = file_handle.read(chunk_size)
-            if not chunk:
-                break
-            emit_json_line(
-                handle,
-                {
-                    "type": "chunk",
-                    "path": rel,
-                    "index": chunk_count,
-                    "size": len(chunk),
-                    "sha256": hashlib.sha256(chunk).hexdigest(),
-                    "content": base64.b64encode(chunk).decode("ascii"),
-                },
-            )
-            chunk_count += 1
-
-    return chunk_count
+    return chunk_count, total
 
 
 def dir_record(root: Path, path: Path) -> dict[str, object]:
@@ -500,11 +545,14 @@ def build_archive(
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     compression: str = "auto",
     text_encoding: str = "base64",
+    max_inline_text_bytes: int = DEFAULT_MAX_INLINE_TEXT_BYTES,
 ) -> tuple[int, int]:
     if format_version not in (1, 2):
         raise ValueError(f"unsupported archive format version: {format_version}")
     if chunk_size <= 0:
         raise ValueError("--chunk-size must be greater than zero")
+    if max_inline_text_bytes < 0:
+        raise ValueError("max_inline_text_bytes must not be negative")
     if text_encoding not in TEXT_ENCODING_CHOICES:
         raise ValueError(f"unsupported text encoding mode: {text_encoding}")
     validate_patterns(exclude_patterns)
@@ -558,10 +606,7 @@ def build_archive(
                 symlink_count += 1
                 emit_json_line(handle, record)
             else:
-                rel = safe_relative_path(root, path)
-                metadata = validate_regular_file(path, rel, max_file_bytes)
-                byte_count += metadata.st_size
-                chunk_count += emit_file_records(
+                chunks, size = emit_file_records(
                     handle,
                     root,
                     path,
@@ -569,7 +614,10 @@ def build_archive(
                     format_version,
                     chunk_size,
                     text_encoding,
+                    max_inline_text_bytes,
                 )
+                chunk_count += chunks
+                byte_count += size
                 file_count += 1
             entry_count += 1
 

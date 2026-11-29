@@ -286,5 +286,129 @@ class OutputSkipTests(PackTestCase):
         self.assertNotIn("out.flat.txt", paths)
 
 
+class StreamingPackTests(PackTestCase):
+    def test_large_file_is_packed_with_bounded_memory(self) -> None:
+        import tracemalloc
+
+        size = 24 * 1024 * 1024
+        chunk = 256 * 1024
+        with (self.source / "big.bin").open("wb") as handle:
+            block = bytes(range(256)) * 4096  # 1 MiB
+            for _ in range(size // len(block)):
+                handle.write(block)
+
+        tracemalloc.start()
+        try:
+            pack(self.source, self.archive, chunk_size=chunk)
+            _current, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        self.assertLess(peak, 12 * 1024 * 1024, f"peak traced memory {peak} bytes")
+        records = [record for _line, record in read_json_lines(self.archive)]
+        header = next(r for r in records if r.get("path") == "big.bin")
+        self.assertEqual(header["size"], size)
+        self.assertEqual(header["chunks"], size // chunk)
+        self.assertEqual(records[-1]["bytes"], size)
+        restored = self.restore()
+        self.assertEqual((restored / "big.bin").stat().st_size, size)
+
+    def test_each_source_file_is_opened_once(self) -> None:
+        (self.source / "big.bin").write_bytes(b"\x00\x01" * 5000)
+        (self.source / "small.py").write_text("x = 1\n", encoding="utf-8")
+        (self.source / "data.txt").write_bytes(b"\xff\xfe not utf8")
+        opened: list[str] = []
+        real_open = os.open
+
+        def counting_open(path, flags, *args, **kwargs):
+            opened.append(os.fsdecode(path))
+            return real_open(path, flags, *args, **kwargs)
+
+        real_path_open = Path.open
+        source_dir = self.source
+
+        def path_open(path: Path, *args, **kwargs):
+            if path.parent == source_dir:
+                raise AssertionError(f"source opened via Path.open: {path}")
+            return real_path_open(path, *args, **kwargs)
+
+        with patch("flat_packager.pack.os.open", side_effect=counting_open), patch.object(
+            Path, "read_bytes", side_effect=AssertionError("read_bytes must not be used")
+        ), patch.object(Path, "open", path_open):
+            pack(self.source, self.archive, chunk_size=1024, text_encoding="auto")
+
+        for name in ("big.bin", "small.py", "data.txt"):
+            matches = [p for p in opened if p.endswith(os.sep + name)]
+            self.assertEqual(len(matches), 1, f"{name} opened {len(matches)} times")
+        restored = self.restore()
+        self.assertEqual((restored / "big.bin").read_bytes(), b"\x00\x01" * 5000)
+        self.assertEqual((restored / "data.txt").read_bytes(), b"\xff\xfe not utf8")
+
+    def test_file_growing_during_pack_is_a_clear_error(self) -> None:
+        target = self.source / "log.bin"
+        target.write_bytes(b"a" * 10_000)
+        real_read = os.read
+        grown = []
+
+        def growing_read(fd, n):
+            data = real_read(fd, n)
+            if not grown:
+                grown.append(True)
+                with open(target, "ab") as handle:
+                    handle.write(b"b" * 5_000)
+            return data
+
+        with patch("flat_packager.pack.os.read", side_effect=growing_read):
+            with self.assertRaisesRegex(ValueError, "changed while packing"):
+                pack(self.source, self.archive, chunk_size=1024)
+
+    def test_file_shrinking_during_pack_is_a_clear_error(self) -> None:
+        target = self.source / "log.py"
+        target.write_text("x = 1\n" * 1000, encoding="utf-8")
+        real_read = os.read
+        shrunk = []
+
+        def shrinking_read(fd, n):
+            if not shrunk:
+                shrunk.append(True)
+                os.truncate(target, 10)
+            return real_read(fd, n)
+
+        with patch("flat_packager.pack.os.read", side_effect=shrinking_read):
+            with self.assertRaisesRegex(ValueError, "changed while packing"):
+                pack(self.source, self.archive, text_encoding="auto")
+
+    def test_text_above_inline_limit_is_chunked(self) -> None:
+        (self.source / "big.py").write_text("y = 2\n" * 2000, encoding="utf-8")
+        (self.source / "small.py").write_text("x = 1\n", encoding="utf-8")
+        pack(
+            self.source,
+            self.archive,
+            text_encoding="auto",
+            chunk_size=4096,
+            max_inline_text_bytes=1024,
+        )
+        records = {r.get("path"): r for _l, r in read_json_lines(self.archive) if r.get("type") == "file"}
+        self.assertEqual(records["small.py"]["encoding"], "utf8")
+        self.assertEqual(records["big.py"]["encoding"], "base64-chunks")
+        restored = self.restore()
+        self.assertEqual((restored / "big.py").read_text(), "y = 2\n" * 2000)
+
+    def test_max_file_bytes_still_enforced(self) -> None:
+        (self.source / "a.bin").write_bytes(b"x" * 100)
+        with self.assertRaisesRegex(ValueError, "max-file-bytes"):
+            pack(self.source, self.archive, max_file_bytes=50)
+
+    def test_v1_format_still_round_trips(self) -> None:
+        (self.source / "a.bin").write_bytes(bytes(range(256)) * 10)
+        (self.source / "b.py").write_text("x = 1\n")
+        pack(self.source, self.archive, format_version=1, text_encoding="auto")
+        records = {r.get("path"): r for _l, r in read_json_lines(self.archive) if r.get("type") == "file"}
+        self.assertEqual(records["a.bin"]["encoding"], "base64")
+        self.assertEqual(records["b.py"]["encoding"], "utf8")
+        restored = self.restore()
+        self.assertEqual((restored / "a.bin").read_bytes(), bytes(range(256)) * 10)
+
+
 if __name__ == "__main__":
     unittest.main()

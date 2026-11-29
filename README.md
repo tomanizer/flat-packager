@@ -119,14 +119,18 @@ In the archive, text files look like:
 ```
 
 Binary files still use base64 chunks. Use `--text-encoding utf8` to store any
-valid UTF-8 file as readable text. The default `--text-encoding base64` keeps
+valid UTF-8 file as readable text. Only text files up to 4 MiB are stored
+inline. Larger files always use base64 chunks, so packing never holds a large
+file in memory. The default `--text-encoding base64` keeps
 every file base64-encoded for maximum compatibility.
 
 ## Format and Compression
 
 New archives use format version 2 by default. Version 2 stores each regular
 file as metadata plus one or more base64 chunk records, which keeps memory usage
-bounded while packing and restoring large files.
+bounded while packing and restoring large files. Each source file is read
+once. If a file changes while it is being packed, `flat-pack` stops with a
+clear error instead of writing an inconsistent archive.
 
 ```bash
 flat-pack /path/to/repo repo.flat.txt --chunk-size 1048576
