@@ -43,10 +43,24 @@ flat-inspect = "flat_packager.inspect:main"
 flat-verify = "flat_packager.verify:main"
 
 [project.optional-dependencies]
+test = [
+  "hypothesis>=6.100",
+  "coverage[toml]>=7.4",
+]
 dev = [
   "build>=1.2",
   "twine>=5.0",
+  "flat-packager[test]",
 ]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.coverage.run]
+branch = true
+source = ["flat_packager"]
+
+[tool.coverage.report]
+fail_under = 65
+show_missing = true
+skip_covered = true
