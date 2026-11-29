@@ -188,10 +188,20 @@ The restore step rejects:
 - absolute archive paths
 - `..`, `.`, empty, or backslash path segments
 - duplicate archive paths
-- file or directory records nested underneath an archived symlink
+- file or directory records nested underneath an archived symlink or file,
+  checked before anything is written for that record
+- a symlink or file that would replace a directory other entries live in
 - chunk records that are missing, out of order, corrupt, or attached to the
   wrong file
 - corrupt base64, size, or SHA-256 data
+
+As a second layer, restores create directories one component at a time without
+following symlinks and create files exclusively (`O_EXCL`/`O_NOFOLLOW`). Writes
+therefore cannot be routed outside the output directory, including through
+names that collide on case-insensitive filesystems such as default macOS.
+
+Setuid, setgid, and sticky mode bits are stripped on restore. Pass
+`--preserve-special-bits` to keep them for archives you trust.
 
 Restored symlinks may still point outside the restored repository, because that
 is valid repository content. Use `--no-symlinks` if you want symlink targets

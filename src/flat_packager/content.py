@@ -28,7 +28,10 @@ def file_content_bytes(path: str, record: dict[str, Any]) -> bytes:
     content = record.get("content")
     if not isinstance(content, str):
         raise ValueError(f"{path}: content must be a UTF-8 string")
-    return content.encode("utf-8")
+    try:
+        return content.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"{path}: content is not valid UTF-8 text") from exc
 
 
 def validate_inline_file_record(record: dict[str, Any]) -> int:

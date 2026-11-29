@@ -4,6 +4,7 @@ import base64
 import hashlib
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -273,18 +274,9 @@ class RoundTripTests(unittest.TestCase):
         self.assertTrue((output / "link").is_dir())
         self.assertEqual((output / "link" / "owned.txt").read_text(encoding="utf-8"), "owned\n")
 
-    def test_archive_symlink_ancestor_is_rejected(self) -> None:
-        archive = self.work_dir / "archive.flat.txt"
+    def restore_expecting_error(self, archive: Path, pattern: str) -> Path:
         output = self.work_dir / "output"
-        write_archive(
-            archive,
-            [
-                symlink_record("link", "/tmp"),
-                file_record("link/owned.txt", b"owned\n"),
-            ],
-        )
-
-        with self.assertRaisesRegex(ValueError, "nested under archived symlink"):
+        with self.assertRaisesRegex(ValueError, pattern):
             restore_archive(
                 archive_path=archive,
                 output_dir=output,
@@ -292,8 +284,175 @@ class RoundTripTests(unittest.TestCase):
                 verify_only=False,
                 no_symlinks=False,
             )
-
         self.assertFalse(output.exists())
+        return output
+
+    def make_outside_dir(self) -> Path:
+        outside = self.work_dir / "outside"
+        outside.mkdir()
+        return outside
+
+    def test_archive_symlink_ancestor_is_rejected(self) -> None:
+        archive = self.work_dir / "archive.flat.txt"
+        outside = self.make_outside_dir()
+        write_archive(
+            archive,
+            [
+                symlink_record("link", str(outside)),
+                file_record("link/owned.txt", b"owned\n"),
+            ],
+        )
+
+        self.restore_expecting_error(archive, "nested under archived symlink")
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_chunked_file_under_archive_symlink_does_not_escape(self) -> None:
+        archive = self.work_dir / "archive.flat.txt"
+        outside = self.make_outside_dir()
+        content = b"owned\n"
+        with archive.open("w", encoding="utf-8", newline="\n") as handle:
+            emit_json_line(handle, {"type": ARCHIVE_KIND, "version": 2})
+            emit_json_line(handle, symlink_record("link", str(outside)))
+            emit_json_line(
+                handle,
+                {
+                    "type": "file",
+                    "path": "link/owned.txt",
+                    "mode": 0o644,
+                    "size": len(content),
+                    "sha256": hashlib.sha256(content).hexdigest(),
+                    "encoding": "base64-chunks",
+                    "chunks": 1,
+                },
+            )
+            emit_json_line(
+                handle,
+                {
+                    "type": "chunk",
+                    "path": "link/owned.txt",
+                    "index": 0,
+                    "size": len(content),
+                    "content": base64.b64encode(content).decode("ascii"),
+                },
+            )
+            emit_json_line(handle, {"type": "end", "entries": 2, "files": 1})
+
+        self.restore_expecting_error(archive, "nested under archived symlink")
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_dir_under_archive_symlink_does_not_escape(self) -> None:
+        archive = self.work_dir / "archive.flat.txt"
+        outside = self.make_outside_dir()
+        write_archive(
+            archive,
+            [
+                symlink_record("link", str(outside)),
+                {"type": "dir", "path": "link/created", "mode": 0o755},
+            ],
+        )
+
+        self.restore_expecting_error(archive, "nested under archived symlink")
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_symlink_replacing_populated_directory_is_rejected(self) -> None:
+        archive = self.work_dir / "archive.flat.txt"
+        outside = self.make_outside_dir()
+        write_archive(
+            archive,
+            [
+                file_record("dir/a.txt", b"a\n"),
+                symlink_record("dir", str(outside)),
+            ],
+        )
+
+        self.restore_expecting_error(archive, "replaces a parent directory")
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_case_variant_of_symlink_cannot_redirect_restore(self) -> None:
+        # On case-insensitive filesystems "Link" and "link" are the same entry.
+        # The restore must refuse rather than write through the symlink; on
+        # case-sensitive filesystems the archive is simply valid.
+        archive = self.work_dir / "archive.flat.txt"
+        outside = self.make_outside_dir()
+        output = self.work_dir / "output"
+        write_archive(
+            archive,
+            [
+                symlink_record("Link", str(outside)),
+                file_record("link/owned.txt", b"owned\n"),
+            ],
+        )
+
+        try:
+            restore_archive(
+                archive_path=archive,
+                output_dir=output,
+                overwrite=False,
+                verify_only=False,
+                no_symlinks=False,
+            )
+        except ValueError as exc:
+            self.assertIn("refusing to write through symlink", str(exc))
+            self.assertFalse(output.exists())
+        else:
+            self.assertEqual((output / "link" / "owned.txt").read_bytes(), b"owned\n")
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_special_mode_bits_are_stripped_by_default(self) -> None:
+        archive = self.work_dir / "archive.flat.txt"
+        output = self.work_dir / "output"
+        record = file_record("run.sh", b"#!/bin/sh\n")
+        record["mode"] = 0o6755
+        write_archive(archive, [record])
+
+        restore_archive(
+            archive_path=archive,
+            output_dir=output,
+            overwrite=False,
+            verify_only=False,
+            no_symlinks=False,
+        )
+
+        self.assertEqual(stat.S_IMODE((output / "run.sh").stat().st_mode), 0o755)
+
+    @unittest.skipIf(os.name == "nt", "sticky bit is POSIX-only")
+    def test_preserve_special_bits_opt_in(self) -> None:
+        # The sticky bit on a directory is settable by its owner on Linux and
+        # macOS, unlike setuid/setgid which the OS may silently clear.
+        archive = self.work_dir / "archive.flat.txt"
+        write_archive(archive, [{"type": "dir", "path": "shared", "mode": 0o1777}])
+
+        for preserve, expected in ((False, 0o777), (True, 0o1777)):
+            output = self.work_dir / f"output-{preserve}"
+            restore_archive(
+                archive_path=archive,
+                output_dir=output,
+                overwrite=False,
+                verify_only=False,
+                no_symlinks=False,
+                preserve_special_bits=preserve,
+            )
+            self.assertEqual(stat.S_IMODE((output / "shared").stat().st_mode), expected)
+
+    def test_invalid_utf8_text_content_is_a_clean_error(self) -> None:
+        archive = self.work_dir / "archive.flat.txt"
+        write_archive(
+            archive,
+            [
+                {
+                    "type": "file",
+                    "path": "x.txt",
+                    "mode": 0o644,
+                    "size": 1,
+                    "sha256": "0" * 64,
+                    "encoding": "utf8",
+                    "content": "\ud800",
+                }
+            ],
+        )
+
+        with self.assertRaisesRegex(ValueError, "line 2: x.txt: content is not valid UTF-8"):
+            load_and_validate_archive(archive)
 
     def test_non_empty_output_without_overwrite_raises_file_exists_error(self) -> None:
         source = self.work_dir / "source"
