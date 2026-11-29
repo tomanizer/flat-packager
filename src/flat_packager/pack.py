@@ -137,11 +137,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--text-encoding",
         choices=sorted(TEXT_ENCODING_CHOICES),
-        default="base64",
+        default="auto",
         help=(
-            "How to store file contents. 'base64' always encodes binary-safe base64. "
-            "'auto' stores known text files as readable UTF-8 JSON strings. "
-            "'utf8' stores any valid UTF-8 file as readable text."
+            "How to store file contents. 'auto' (default) stores known text files "
+            "as readable UTF-8 JSON strings and everything else as base64. "
+            "'utf8' stores any valid UTF-8 file as readable text. 'base64' encodes "
+            "every file, for archives readable by flat-unpack older than 0.4.1."
         ),
     )
     return parser.parse_args()

@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -493,12 +493,12 @@ class GitignoreTests(PackTestCase):
 
         self.make_repo()
         argv = ["flat-pack", str(self.source), str(self.archive)]
-        with patch.object(sys, "argv", argv), redirect_stderr(io.StringIO()):
+        with patch.object(sys, "argv", argv), redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
             self.assertEqual(pack_main(), 0)
         self.assertNotIn(".env", archive_paths(self.archive))
 
         self.archive.unlink()
-        with patch.object(sys, "argv", argv + ["--no-gitignore"]), redirect_stderr(io.StringIO()):
+        with patch.object(sys, "argv", argv + ["--no-gitignore"]), redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
             self.assertEqual(pack_main(), 0)
         self.assertIn(".env", archive_paths(self.archive))
 
@@ -535,6 +535,42 @@ class SecretWarningTests(PackTestCase):
         with self.assertRaises(ValueError):
             pack(self.source, self.archive, max_file_bytes=50)
         self.assertFalse(self.archive.exists())
+
+
+class TextEncodingDefaultTests(PackTestCase):
+    def run_cli(self, *extra: str) -> dict[str, dict]:
+        from flat_packager.pack import main as pack_main
+
+        argv = ["flat-pack", str(self.source), str(self.archive), *extra]
+        with patch.object(sys, "argv", argv), redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+            self.assertEqual(pack_main(), 0)
+        return {
+            r["path"]: r for _l, r in read_json_lines(self.archive) if r.get("type") == "file"
+        }
+
+    def write_sources(self) -> None:
+        (self.source / "app.py").write_text("print('hi')\n", encoding="utf-8")
+        (self.source / "latin1.py").write_bytes(b"s = '\xe9'\n")  # not valid UTF-8
+        (self.source / "data.bin").write_bytes(bytes(range(256)))
+
+    def test_cli_default_stores_text_as_utf8(self) -> None:
+        self.write_sources()
+        records = self.run_cli()
+        self.assertEqual(records["app.py"]["encoding"], "utf8")
+        self.assertEqual(records["latin1.py"]["encoding"], "base64-chunks")
+        self.assertEqual(records["data.bin"]["encoding"], "base64-chunks")
+        header = next(read_json_lines(self.archive))[1]
+        self.assertEqual(header["text_encoding"], "auto")
+        restored = self.restore()
+        self.assertEqual((restored / "latin1.py").read_bytes(), b"s = '\xe9'\n")
+        self.assertEqual((restored / "data.bin").read_bytes(), bytes(range(256)))
+
+    def test_cli_base64_keeps_old_output(self) -> None:
+        self.write_sources()
+        records = self.run_cli("--text-encoding", "base64")
+        self.assertEqual({r["encoding"] for r in records.values()}, {"base64-chunks"})
+        header = next(read_json_lines(self.archive))[1]
+        self.assertNotIn("text_encoding", header)
 
 
 if __name__ == "__main__":
