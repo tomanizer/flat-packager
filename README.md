@@ -77,14 +77,30 @@ By default, local directory scans include all files and directories except
 flat-pack /path/to/repo repo.flat.txt --tracked-only
 ```
 
+With `--tracked-only`, files of checked-out submodules are included. Tracked
+files deleted from the working tree, and submodules that are not checked out,
+are skipped with a warning.
+
 Useful options:
 
 ```bash
-flat-pack /path/to/repo repo.flat.txt --exclude "node_modules/*"
+flat-pack /path/to/repo repo.flat.txt --exclude node_modules
 flat-pack /path/to/repo repo.flat.txt --max-file-bytes 10485760
 flat-pack /path/to/repo repo.flat.txt --include-git
 flat-pack /path/to/repo repo.flat.txt --text-encoding auto
 ```
+
+`--exclude` patterns use gitignore-style matching against repo-relative paths:
+
+- A pattern without `/` matches at any depth: `node_modules` or `*.pyc`.
+- A pattern with `/` is anchored to the repo root: `docs/build` or `/dist`.
+- `*` and `?` do not cross `/`, and `**` matches any number of directories,
+  as in `src/**/*.gen.py` or `**/fixtures`.
+- Excluding a directory excludes everything inside it. A trailing `/` is
+  allowed and ignored.
+
+Paths must be valid UTF-8. Packing fails with a clear error on other file
+names, so rename or exclude them.
 
 ## Text Encoding
 
