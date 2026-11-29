@@ -8,6 +8,7 @@ import binascii
 import hashlib
 import os
 import shutil
+import stat
 import sys
 import tempfile
 from dataclasses import dataclass, field
@@ -20,6 +21,11 @@ from .content import file_content_bytes, validate_inline_file_record
 
 ArchiveRecord = tuple[int, dict[str, Any]]
 
+O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+O_BINARY = getattr(os, "O_BINARY", 0)
+PERMISSION_BITS = 0o777
+ALL_MODE_BITS = 0o7777
+
 
 @dataclass
 class ActiveFile:
@@ -31,6 +37,7 @@ class ActiveFile:
     seen_size: int = 0
     hasher: Any = field(default_factory=hashlib.sha256)
     handle: Any | None = None
+    target: Path | None = None
     mode: int | None = None
 
 
@@ -68,6 +75,14 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Restore symlinks as small text files containing their target path.",
     )
+    parser.add_argument(
+        "--preserve-special-bits",
+        action="store_true",
+        help=(
+            "Restore setuid, setgid, and sticky mode bits. By default only "
+            "read/write/execute permission bits are restored."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -98,8 +113,58 @@ def safe_relative_parts(rel_path: str) -> tuple[str, ...]:
     return parts
 
 
-def safe_output_path(root: Path, rel_path: str) -> Path:
-    return root.joinpath(*safe_relative_parts(rel_path))
+def ensure_safe_dir(root: Path, parts: tuple[str, ...]) -> Path:
+    """Create ``root/parts`` one component at a time without following symlinks.
+
+    Every existing component must be a real directory. This keeps writes inside
+    ``root`` even when an archive tries to route a path through a symlink,
+    including through case-insensitive name collisions.
+    """
+    current = root
+    for index, part in enumerate(parts):
+        current = current / part
+        try:
+            metadata = os.lstat(current)
+        except FileNotFoundError:
+            os.mkdir(current)
+            continue
+        rel = "/".join(parts[: index + 1])
+        if stat.S_ISLNK(metadata.st_mode):
+            raise ValueError(f"{rel}: refusing to write through symlink")
+        if not stat.S_ISDIR(metadata.st_mode):
+            raise ValueError(f"{rel}: path component is not a directory")
+    return current
+
+
+def create_new_file(root: Path, rel_path: str) -> tuple[Any, Path]:
+    """Create a new file inside ``root``; never follow or replace existing entries."""
+    parts = safe_relative_parts(rel_path)
+    parent = ensure_safe_dir(root, parts[:-1])
+    target = parent / parts[-1]
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | O_NOFOLLOW | O_BINARY
+    try:
+        fd = os.open(target, flags, 0o666)
+    except FileExistsError as exc:
+        raise ValueError(
+            f"{rel_path}: output path already exists (case-insensitive name collision?)"
+        ) from exc
+    return os.fdopen(fd, "wb"), target
+
+
+def apply_file_mode(handle: Any, target: Path, mode: int | None) -> None:
+    if mode is None:
+        return
+    if hasattr(os, "fchmod"):
+        os.fchmod(handle.fileno(), mode)
+    else:
+        os.chmod(target, mode)
+
+
+def write_new_file(root: Path, rel_path: str, content: bytes, mode: int | None) -> None:
+    handle, target = create_new_file(root, rel_path)
+    with handle:
+        handle.write(content)
+        apply_file_mode(handle, target, mode)
 
 
 def validate_header(line_number: int, payload: dict[str, Any]) -> int:
@@ -127,9 +192,14 @@ def validate_mode(record: dict[str, Any]) -> None:
         raise ValueError(f"{record.get('path')}: invalid mode {mode!r}")
 
 
-def mode_from_record(record: dict[str, Any]) -> int | None:
+def mode_from_record(
+    record: dict[str, Any],
+    preserve_special_bits: bool = False,
+) -> int | None:
     mode = record.get("mode")
-    return mode if isinstance(mode, int) else None
+    if not isinstance(mode, int):
+        return None
+    return mode & (ALL_MODE_BITS if preserve_special_bits else PERMISSION_BITS)
 
 
 def decode_base64(path: str, content: Any) -> bytes:
@@ -144,6 +214,7 @@ def decode_base64(path: str, content: Any) -> bytes:
 def process_inline_file(
     record: dict[str, Any],
     write_root: Path | None,
+    preserve_special_bits: bool = False,
 ) -> int:
     path = record_path(record)
     validate_mode(record)
@@ -151,12 +222,9 @@ def process_inline_file(
     content = file_content_bytes(path, record)
 
     if write_root is not None:
-        target = safe_output_path(write_root, path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(content)
-        mode = mode_from_record(record)
-        if mode is not None:
-            os.chmod(target, mode)
+        write_new_file(
+            write_root, path, content, mode_from_record(record, preserve_special_bits)
+        )
 
     return expected_size
 
@@ -164,13 +232,15 @@ def process_inline_file(
 def process_file_v1(
     record: dict[str, Any],
     write_root: Path | None,
+    preserve_special_bits: bool = False,
 ) -> int:
-    return process_inline_file(record, write_root)
+    return process_inline_file(record, write_root, preserve_special_bits)
 
 
 def start_active_file(
     record: dict[str, Any],
     write_root: Path | None,
+    preserve_special_bits: bool = False,
 ) -> ActiveFile | None:
     path = record_path(record)
     validate_mode(record)
@@ -187,25 +257,20 @@ def start_active_file(
     if not isinstance(expected_sha256, str) or expected_sha256 == "":
         raise ValueError(f"{path}: sha256 must be a non-empty string")
 
-    mode = mode_from_record(record)
+    mode = mode_from_record(record, preserve_special_bits)
     if expected_chunks == 0:
         if expected_size != 0:
             raise ValueError(f"{path}: zero chunks with non-zero size")
         if hashlib.sha256(b"").hexdigest() != expected_sha256:
             raise ValueError(f"{path}: sha256 mismatch")
         if write_root is not None:
-            target = safe_output_path(write_root, path)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(b"")
-            if mode is not None:
-                os.chmod(target, mode)
+            write_new_file(write_root, path, b"", mode)
         return None
 
     handle = None
+    target = None
     if write_root is not None:
-        target = safe_output_path(write_root, path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        handle = target.open("wb")
+        handle, target = create_new_file(write_root, path)
 
     return ActiveFile(
         path=path,
@@ -213,6 +278,7 @@ def start_active_file(
         expected_size=expected_size,
         expected_sha256=expected_sha256,
         handle=handle,
+        target=target,
         mode=mode,
     )
 
@@ -258,9 +324,9 @@ def process_chunk_record(
         raise ValueError(f"{path}: sha256 mismatch")
 
     if active.handle is not None:
+        assert active.target is not None
+        apply_file_mode(active.handle, active.target, active.mode)
         active.handle.close()
-        if active.mode is not None:
-            os.chmod(active.handle.name, active.mode)
     return None
 
 
@@ -268,15 +334,15 @@ def process_dir_record(
     record: dict[str, Any],
     write_root: Path | None,
     dir_modes: list[tuple[Path, int]],
+    preserve_special_bits: bool = False,
 ) -> None:
-    record_path(record)
+    path = record_path(record)
     validate_mode(record)
     if write_root is None:
         return
 
-    target = safe_output_path(write_root, record["path"])
-    target.mkdir(parents=True, exist_ok=True)
-    mode = mode_from_record(record)
+    target = ensure_safe_dir(write_root, safe_relative_parts(path))
+    mode = mode_from_record(record, preserve_special_bits)
     if mode is not None:
         dir_modes.append((target, mode))
 
@@ -297,29 +363,50 @@ def process_symlink_record(
     if write_root is None:
         return
 
-    output_target = safe_output_path(write_root, path)
-    output_target.parent.mkdir(parents=True, exist_ok=True)
     if no_symlinks:
-        output_target.write_text(str(target) + "\n", encoding="utf-8")
+        write_new_file(write_root, path, (target + "\n").encode("utf-8"), None)
         return
-    os.symlink(str(target), output_target)
+    parts = safe_relative_parts(path)
+    output_target = ensure_safe_dir(write_root, parts[:-1]) / parts[-1]
+    try:
+        os.symlink(target, output_target)
+    except FileExistsError as exc:
+        raise ValueError(
+            f"{path}: output path already exists (case-insensitive name collision?)"
+        ) from exc
 
 
 def logical_record(record: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in record.items() if key != "content"}
 
 
-def validate_path_ancestry(path_types: dict[str, str]) -> None:
-    for path in path_types:
-        parts = safe_relative_parts(path)
-        for index in range(1, len(parts)):
-            ancestor = "/".join(parts[:index])
-            ancestor_type = path_types.get(ancestor)
-            if ancestor_type is None or ancestor_type == "dir":
-                continue
-            if ancestor_type == "symlink":
-                raise ValueError(f"{path}: path is nested under archived symlink {ancestor}")
+def check_path_ancestry(
+    path: str,
+    record_type: str,
+    path_types: dict[str, str],
+    implied_dirs: set[str],
+) -> None:
+    """Reject ``path`` before anything is written for it.
+
+    A path may not sit under an archived symlink or file, and a non-directory
+    may not take the place of a directory that earlier entries live in.
+    """
+    parts = safe_relative_parts(path)
+    for index in range(1, len(parts)):
+        ancestor = "/".join(parts[:index])
+        ancestor_type = path_types.get(ancestor)
+        if ancestor_type == "symlink":
+            raise ValueError(f"{path}: path is nested under archived symlink {ancestor}")
+        if ancestor_type == "file":
             raise ValueError(f"{path}: path is nested under archived file {ancestor}")
+    if record_type != "dir" and path in implied_dirs:
+        raise ValueError(f"{path}: archived {record_type} replaces a parent directory")
+
+
+def record_implied_dirs(path: str, implied_dirs: set[str]) -> None:
+    parts = safe_relative_parts(path)
+    for index in range(1, len(parts)):
+        implied_dirs.add("/".join(parts[:index]))
 
 
 def validate_end_record(
@@ -360,6 +447,7 @@ def process_archive(
     write_root: Path | None = None,
     no_symlinks: bool = False,
     collect_records: bool = False,
+    preserve_special_bits: bool = False,
 ) -> ArchiveManifest:
     records_iter = read_json_lines(archive_path)
     try:
@@ -372,6 +460,7 @@ def process_archive(
     records: list[ArchiveRecord] = []
     seen_paths: set[str] = set()
     path_types: dict[str, str] = {}
+    implied_dirs: set[str] = set()
     entries = 0
     files = 0
     dirs = 0
@@ -395,18 +484,26 @@ def process_archive(
                     path = record_path(record)
                     if path in seen_paths:
                         raise ValueError(f"{path}: duplicate archive path")
+                    check_path_ancestry(path, str(record_type), path_types, implied_dirs)
                     seen_paths.add(path)
                     path_types[path] = str(record_type)
+                    record_implied_dirs(path, implied_dirs)
 
                     if record_type == "dir":
-                        process_dir_record(record, write_root, dir_modes)
+                        process_dir_record(
+                            record, write_root, dir_modes, preserve_special_bits
+                        )
                         dirs += 1
                     elif record_type == "file":
                         encoding = record.get("encoding")
                         if version == 1 or encoding in {"base64", "utf8"}:
-                            bytes_count += process_inline_file(record, write_root)
+                            bytes_count += process_inline_file(
+                                record, write_root, preserve_special_bits
+                            )
                         elif encoding == "base64-chunks":
-                            active_file = start_active_file(record, write_root)
+                            active_file = start_active_file(
+                                record, write_root, preserve_special_bits
+                            )
                             bytes_count += int(record["size"])
                         else:
                             raise ValueError(
@@ -434,13 +531,13 @@ def process_archive(
                     raise ValueError(f"unknown record type {record_type!r}")
             except KeyError as exc:
                 raise ValueError(f"line {line_number}: missing required key {exc}") from exc
-            except Exception as exc:
-                raise type(exc)(f"line {line_number}: {exc}") from exc
+            except (ValueError, TypeError) as exc:
+                raise ValueError(f"line {line_number}: {exc}") from exc
+            except OSError as exc:
+                raise OSError(f"line {line_number}: {exc}") from exc
 
         if not saw_end:
             raise ValueError("archive is missing end record")
-
-        validate_path_ancestry(path_types)
     finally:
         if active_file is not None and active_file.handle is not None:
             active_file.handle.close()
@@ -514,6 +611,7 @@ def restore_archive(
     overwrite: bool,
     verify_only: bool,
     no_symlinks: bool,
+    preserve_special_bits: bool = False,
 ) -> tuple[int, int]:
     if verify_only:
         manifest = process_archive(archive_path)
@@ -534,6 +632,7 @@ def restore_archive(
             archive_path,
             write_root=staging_dir,
             no_symlinks=no_symlinks,
+            preserve_special_bits=preserve_special_bits,
         )
         replace_output_with_staging(staging_dir, output_dir, overwrite)
         staging_dir = None
@@ -556,6 +655,7 @@ def main() -> int:
             overwrite=args.overwrite,
             verify_only=args.verify_only,
             no_symlinks=args.no_symlinks,
+            preserve_special_bits=args.preserve_special_bits,
         )
     except (OSError, ValueError, FileExistsError) as exc:
         print(f"error: {exc}", file=sys.stderr)

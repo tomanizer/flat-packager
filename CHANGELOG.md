@@ -2,6 +2,33 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.4.2] - 2026-11-29
+
+### Security
+
+- **Fixed a path traversal in `flat-unpack` affecting 0.4.0 and 0.4.1.** A
+  crafted archive containing a symlink followed by entries nested under it
+  (for example `link -> /some/dir` and `link/file`) could write files and
+  create directories outside the output directory. The restore reported an
+  error and removed its staging directory, but the escaped writes remained.
+  The single-pass restore introduced in 0.4.0 checked symlink ancestry only
+  after all entries had been written. On case-insensitive filesystems (default
+  macOS) the same escape was possible via case variants (`Link` / `link`).
+  Upgrade before restoring archives from untrusted sources.
+- Nested-path checks now run per record, before anything is written for it.
+- Restores now create directories component by component without following
+  symlinks and create files with `O_EXCL | O_NOFOLLOW`, so no write can leave
+  the output directory even if a validation check is bypassed.
+- Setuid, setgid, and sticky bits are stripped on restore by default. Use the
+  new `--preserve-special-bits` flag to keep them.
+
+### Fixed
+
+- A `utf8` file record with invalid (surrogate) content raised an uncaught
+  `TypeError`; it is now reported as a normal validation error.
+- The symlink-ancestor test wrote `/tmp/owned.txt` on every run; tests now use
+  their own temporary directory and assert nothing escapes it.
+
 ## [0.4.1] - 2026-06-11
 
 ### Added
