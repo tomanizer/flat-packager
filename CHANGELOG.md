@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
+- **`flat-pack` now respects `.gitignore` by default** when the source is a git
+  working tree, skipping the files `git status` hides (tracked files are always
+  included). Use `--no-gitignore` for the previous pack-everything behaviour.
+  The `build_archive()` API keeps the old default (`respect_gitignore=False`).
 - With `--text-encoding auto|utf8`, only text files up to 4 MiB are stored
   inline as UTF-8. Larger files are stored as base64 chunks (format v2).
 - `--exclude` now uses gitignore-style matching. A pattern without `/`
@@ -13,8 +17,15 @@ All notable changes to this project are documented in this file.
   anchored to the repo root. `*` no longer matches across `/` (use `**`).
   Excluding a directory excludes everything below it.
 
+### Added
+
+- Warnings for likely secret files (`.env`, `*.pem`, `*.key`, `id_rsa*`,
+  `.npmrc`, `credentials*.json`, ...) and `--fail-on-secrets` to turn them
+  into an error.
+
 ### Fixed
 
+- A failed pack no longer leaves a partial archive behind.
 - Packing now uses bounded memory for format version 2. Files are opened and
   read once, with the hash computed while chunks are written. Previously every
   file was read fully into memory and read two or three times.

@@ -410,5 +410,103 @@ class StreamingPackTests(PackTestCase):
         self.assertEqual((restored / "a.bin").read_bytes(), bytes(range(256)) * 10)
 
 
+class GitignoreTests(PackTestCase):
+    def make_repo(self) -> None:
+        self.init_git_repo()
+        (self.source / ".gitignore").write_text(
+            ".env\nnode_modules/\n*.log\n!keep.log\n", encoding="utf-8"
+        )
+        (self.source / "node_modules" / "dep").mkdir(parents=True)
+        (self.source / "node_modules" / "dep" / "index.js").write_text("x\n")
+        (self.source / "src").mkdir()
+        (self.source / "src" / ".gitignore").write_text("generated/\n")
+        (self.source / "src" / "generated").mkdir()
+        (self.source / "src" / "generated" / "g.py").write_text("g\n")
+        (self.source / "src" / "app.py").write_text("app\n")
+        (self.source / ".env").write_text("SECRET=1\n")
+        (self.source / "debug.log").write_text("log\n")
+        (self.source / "keep.log").write_text("keep\n")
+        (self.source / "empty").mkdir()
+
+    def test_gitignore_is_respected(self) -> None:
+        self.make_repo()
+        pack(self.source, self.archive, respect_gitignore=True)
+        paths = archive_paths(self.archive)
+        for kept in (".gitignore", "src/.gitignore", "src/app.py", "keep.log", "empty"):
+            self.assertIn(kept, paths)
+        for dropped in (".env", "debug.log", "node_modules", "node_modules/dep/index.js",
+                        "src/generated", "src/generated/g.py"):
+            self.assertNotIn(dropped, paths)
+        self.restore()
+
+    def test_tracked_file_matching_gitignore_is_kept(self) -> None:
+        self.make_repo()
+        git(self.source, "add", "-f", "debug.log")
+        pack(self.source, self.archive, respect_gitignore=True)
+        self.assertIn("debug.log", archive_paths(self.archive))
+
+    def test_no_gitignore_packs_everything(self) -> None:
+        self.make_repo()
+        with redirect_stderr(io.StringIO()):
+            pack(self.source, self.archive, respect_gitignore=False)
+        paths = archive_paths(self.archive)
+        self.assertIn(".env", paths)
+        self.assertIn("node_modules/dep/index.js", paths)
+
+    def test_non_git_directory_is_walked(self) -> None:
+        (self.source / "a.txt").write_text("a\n")
+        (self.source / ".gitignore").write_text("a.txt\n")
+        pack(self.source, self.archive, respect_gitignore=True)
+        self.assertIn("a.txt", archive_paths(self.archive))
+
+    def test_cli_respects_gitignore_by_default(self) -> None:
+        from flat_packager.pack import main as pack_main
+
+        self.make_repo()
+        argv = ["flat-pack", str(self.source), str(self.archive)]
+        with patch.object(sys, "argv", argv), redirect_stderr(io.StringIO()):
+            self.assertEqual(pack_main(), 0)
+        self.assertNotIn(".env", archive_paths(self.archive))
+
+        self.archive.unlink()
+        with patch.object(sys, "argv", argv + ["--no-gitignore"]), redirect_stderr(io.StringIO()):
+            self.assertEqual(pack_main(), 0)
+        self.assertIn(".env", archive_paths(self.archive))
+
+
+class SecretWarningTests(PackTestCase):
+    def test_likely_secret_files_warn(self) -> None:
+        for name in (".env", ".env.production", "server.pem", "id_rsa", ".npmrc",
+                     "credentials-prod.json"):
+            (self.source / name).write_text("x\n")
+        for name in (".env.example", "id_rsa.pub", "app.py", "keys.py"):
+            (self.source / name).write_text("x\n")
+
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            pack(self.source, self.archive)
+        output = stderr.getvalue()
+        for name in (".env", ".env.production", "server.pem", "id_rsa", ".npmrc",
+                     "credentials-prod.json"):
+            self.assertIn(f"likely secret file: {name}\n", output)
+        for name in (".env.example", "id_rsa.pub", "app.py", "keys.py"):
+            self.assertNotIn(f"likely secret file: {name}\n", output)
+
+    def test_fail_on_secrets_errors_and_leaves_no_archive(self) -> None:
+        (self.source / "app.py").write_text("x\n")
+        (self.source / "deploy.key").write_text("k\n")
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "deploy.key"):
+                pack(self.source, self.archive, fail_on_secrets=True)
+        self.assertFalse(self.archive.exists())
+
+    def test_failed_pack_removes_partial_archive(self) -> None:
+        (self.source / "a.txt").write_text("a\n")
+        (self.source / "b.bin").write_bytes(b"x" * 100)
+        with self.assertRaises(ValueError):
+            pack(self.source, self.archive, max_file_bytes=50)
+        self.assertFalse(self.archive.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

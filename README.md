@@ -70,8 +70,24 @@ flat-pack owner/repo repo.flat.txt --recurse-submodules
 flat-pack owner/repo repo.flat.txt --no-shallow
 ```
 
-By default, local directory scans include all files and directories except
-`.git`. To include only tracked git files:
+By default, `flat-pack` packs every file and directory under the source except
+`.git`. When the source is a git working tree, it also skips everything git
+ignores (`.gitignore`, `.git/info/exclude` and your global excludes), the same
+files `git status` hides. Tracked files are always included, even if they match
+an ignore rule. To pack ignored files as well:
+
+```bash
+flat-pack /path/to/repo repo.flat.txt --no-gitignore
+```
+
+`flat-pack` warns on stderr when it packs a file that commonly holds
+credentials, such as `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `.npmrc`,
+`.pypirc`, `.netrc` or `credentials*.json`. Templates (`.env.example`) and
+public keys (`*.pub`) don't trigger the warning. Use `--fail-on-secrets`, for
+example in CI, to make this an error. If packing fails, the partially written
+archive is removed.
+
+To include only tracked git files:
 
 ```bash
 flat-pack /path/to/repo repo.flat.txt --tracked-only
