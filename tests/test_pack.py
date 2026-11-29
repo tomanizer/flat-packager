@@ -587,5 +587,130 @@ class FormatSpecExampleTests(PackTestCase):
         self.assertTrue((restored / "empty").is_dir())
 
 
+class IncludeAndSubdirTests(PackTestCase):
+    def make_tree(self) -> None:
+        (self.source / "src" / "pkg" / "deep").mkdir(parents=True)
+        (self.source / "src" / "empty").mkdir()
+        (self.source / "docs").mkdir()
+        (self.source / "README.md").write_text("readme\n")
+        (self.source / "setup.cfg").write_text("cfg\n")
+        (self.source / "src" / "a.py").write_text("a\n")
+        (self.source / "src" / "pkg" / "b.py").write_text("b\n")
+        (self.source / "src" / "pkg" / "deep" / "c.py").write_text("c\n")
+        (self.source / "src" / "pkg" / "data.json").write_text("{}\n")
+        (self.source / "docs" / "guide.md").write_text("guide\n")
+        os.chmod(self.source / "src" / "pkg", 0o750)
+
+    def test_include_globs_select_files_and_keep_parent_dirs(self) -> None:
+        self.make_tree()
+        pack(self.source, self.archive, include_patterns=["src/**/*.py", "README.md"])
+        paths = archive_paths(self.archive)
+        self.assertEqual(
+            {p for p, t in paths.items() if t == "file"},
+            {"README.md", "src/a.py", "src/pkg/b.py", "src/pkg/deep/c.py"},
+        )
+        self.assertEqual(
+            {p for p, t in paths.items() if t == "dir"}, {"src", "src/pkg", "src/pkg/deep"}
+        )
+        records = {r["path"]: r for _l, r in read_json_lines(self.archive) if "path" in r}
+        self.assertEqual(records["src/pkg"]["mode"], 0o750)
+        restored = self.restore()
+        self.assertEqual((restored / "src" / "pkg" / "deep" / "c.py").read_text(), "c\n")
+
+    def test_include_directory_takes_whole_subtree(self) -> None:
+        self.make_tree()
+        pack(self.source, self.archive, include_patterns=["docs", "src/empty"])
+        paths = archive_paths(self.archive)
+        self.assertEqual(set(paths), {"docs", "docs/guide.md", "src", "src/empty"})
+
+    def test_exclude_applies_after_include(self) -> None:
+        self.make_tree()
+        pack(
+            self.source,
+            self.archive,
+            include_patterns=["src"],
+            exclude_patterns=["deep"],
+        )
+        paths = archive_paths(self.archive)
+        self.assertIn("src/pkg/b.py", paths)
+        self.assertFalse(any("deep" in p for p in paths))
+
+    def test_include_matching_nothing_is_an_error(self) -> None:
+        self.make_tree()
+        with self.assertRaisesRegex(ValueError, "matched nothing"):
+            pack(self.source, self.archive, include_patterns=["*.rs"])
+        self.assertFalse(self.archive.exists())
+
+    def test_include_with_tracked_only(self) -> None:
+        self.make_tree()
+        self.init_git_repo()
+        git(self.source, "add", ".")
+        git(self.source, "commit", "-q", "-m", "init")
+        pack(self.source, self.archive, tracked_only=True, include_patterns=["**/*.md"])
+        paths = archive_paths(self.archive)
+        self.assertEqual(
+            {p for p, t in paths.items() if t == "file"}, {"README.md", "docs/guide.md"}
+        )
+        self.assertIn("docs", paths)
+
+    def test_subdir_packs_subtree_with_repo_relative_paths(self) -> None:
+        self.make_tree()
+        pack(self.source, self.archive, subdir="src/pkg")
+        paths = archive_paths(self.archive)
+        self.assertEqual(
+            set(paths),
+            {"src", "src/pkg", "src/pkg/b.py", "src/pkg/data.json", "src/pkg/deep",
+             "src/pkg/deep/c.py"},
+        )
+        header = next(read_json_lines(self.archive))[1]
+        self.assertEqual(header["subdir"], "src/pkg")
+        restored = self.restore()
+        self.assertEqual((restored / "src" / "pkg" / "b.py").read_text(), "b\n")
+
+    def test_subdir_with_tracked_only_and_include(self) -> None:
+        self.make_tree()
+        self.init_git_repo()
+        git(self.source, "add", ".")
+        git(self.source, "commit", "-q", "-m", "init")
+        pack(
+            self.source,
+            self.archive,
+            tracked_only=True,
+            subdir="src",
+            include_patterns=["*.json"],
+        )
+        paths = archive_paths(self.archive)
+        self.assertEqual(
+            {p for p, t in paths.items() if t == "file"}, {"src/pkg/data.json"}
+        )
+
+    def test_bad_subdirs_are_rejected(self) -> None:
+        self.make_tree()
+        (self.source / "link").symlink_to("src")
+        for subdir, message in (
+            ("missing", "does not exist"),
+            ("README.md", "not a directory"),
+            ("link", "symlink"),
+            ("../outside", "unsafe"),
+            ("/etc", "unsafe"),
+        ):
+            with self.subTest(subdir=subdir):
+                with self.assertRaisesRegex(ValueError, message):
+                    pack(self.source, self.archive, subdir=subdir)
+
+    def test_cli_include_and_subdir(self) -> None:
+        from flat_packager.pack import main as pack_main
+
+        self.make_tree()
+        argv = ["flat-pack", str(self.source), str(self.archive), "--subdir", "src/",
+                "--include", "*.py", "--include", "*.json"]
+        with patch.object(sys, "argv", argv), redirect_stderr(io.StringIO()), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(pack_main(), 0)
+        files = {p for p, t in archive_paths(self.archive).items() if t == "file"}
+        self.assertEqual(files, {"src/a.py", "src/pkg/b.py", "src/pkg/deep/c.py",
+                                 "src/pkg/data.json"})
+
+
 if __name__ == "__main__":
     unittest.main()

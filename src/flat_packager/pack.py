@@ -92,6 +92,25 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--include",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help=(
+            "Only pack paths matching this glob (same syntax as --exclude; a "
+            "matching directory includes its whole subtree). Can be supplied "
+            "multiple times. --exclude is applied afterwards."
+        ),
+    )
+    parser.add_argument(
+        "--subdir",
+        metavar="PATH",
+        help=(
+            "Only pack this directory (relative to the repository root). Archive "
+            "paths stay relative to the repository root."
+        ),
+    )
+    parser.add_argument(
         "--max-file-bytes",
         type=int,
         default=None,
@@ -369,14 +388,67 @@ def gitignored_paths(root: Path) -> set[str] | None:
     return ignored
 
 
+def resolve_subdir(root: Path, subdir: str) -> str:
+    """Validate ``--subdir`` and return it as a normalised root-relative path."""
+    rel = subdir.strip()
+    while rel.startswith("./"):
+        rel = rel[2:]
+    rel = rel.rstrip("/")
+    parts = rel.split("/")
+    if (
+        not rel
+        or subdir.strip().startswith("/")
+        or "\\" in rel
+        or "\0" in rel
+        or any(part in ("", ".", "..") for part in parts)
+    ):
+        raise ValueError(f"unsafe --subdir {subdir!r}: use a relative path inside the source")
+
+    for index in range(len(parts)):
+        current = root.joinpath(*parts[: index + 1])
+        shown = "/".join(parts[: index + 1])
+        try:
+            metadata = current.lstat()
+        except FileNotFoundError:
+            raise ValueError(f"--subdir {rel} does not exist in the source") from None
+        if stat.S_ISLNK(metadata.st_mode):
+            raise ValueError(f"--subdir {rel}: {shown} is a symlink")
+        if not stat.S_ISDIR(metadata.st_mode):
+            raise ValueError(f"--subdir {rel}: {shown} is not a directory")
+    safe_relative_path(root, root.joinpath(*parts))
+    return rel
+
+
+def is_under(rel: str, directory: str) -> bool:
+    return rel == directory or rel.startswith(directory + "/")
+
+
+def with_parent_dirs(root: Path, entries: Iterable[Path]) -> Iterator[Path]:
+    """Yield ``entries`` preceded by any parent directories not yet yielded."""
+    emitted: set[Path] = set()
+    for path in entries:
+        parts = path.relative_to(root).parts
+        for index in range(1, len(parts)):
+            parent = root.joinpath(*parts[:index])
+            if parent not in emitted:
+                emitted.add(parent)
+                yield parent
+        if path.is_dir() and not path.is_symlink():
+            if path in emitted:
+                continue
+            emitted.add(path)
+        yield path
+
+
 def walked_paths(
     root: Path,
     output_path: Path,
     include_git: bool,
     exclude_patterns: list[str],
     ignored: set[str] | None = None,
+    start: Path | None = None,
 ) -> Iterator[Path]:
-    for current_root, dir_names, file_names in os.walk(root, topdown=True):
+    for current_root, dir_names, file_names in os.walk(start or root, topdown=True):
         current = Path(current_root)
         rel_current = "" if current == root else safe_relative_path(root, current)
 
@@ -628,6 +700,14 @@ def dir_record(root: Path, path: Path) -> dict[str, object]:
     }
 
 
+def no_match_message(include_patterns: list[str], subdir: str | None, tracked: bool) -> str:
+    scope = "tracked files" if tracked else "paths"
+    if include_patterns:
+        where = f" under --subdir {subdir}" if subdir is not None else ""
+        return f"--include patterns matched nothing: no {scope}{where} match {include_patterns}"
+    return f"no {scope} under --subdir {subdir}"
+
+
 def build_archive(
     root: Path,
     output_path: Path,
@@ -643,13 +723,18 @@ def build_archive(
     max_inline_text_bytes: int = DEFAULT_MAX_INLINE_TEXT_BYTES,
     respect_gitignore: bool = False,
     fail_on_secrets: bool = False,
+    include_patterns: list[str] | None = None,
+    subdir: str | None = None,
 ) -> tuple[int, int]:
     """Write an archive of ``root`` to ``output_path``.
 
     ``respect_gitignore`` skips files git ignores when walking a git working
     tree (the ``flat-pack`` CLI enables it by default). Likely secret files are
-    reported on stderr, or rejected with ``fail_on_secrets``. If packing fails,
-    the partially written archive is removed.
+    reported on stderr, or rejected with ``fail_on_secrets``.
+    ``include_patterns`` keeps only matching paths (``exclude_patterns`` still
+    applies), and ``subdir`` restricts packing to one directory while keeping
+    root-relative archive paths. If packing fails, the partially written
+    archive is removed.
     """
     if format_version not in (1, 2):
         raise ValueError(f"unsupported archive format version: {format_version}")
@@ -660,6 +745,12 @@ def build_archive(
     if text_encoding not in TEXT_ENCODING_CHOICES:
         raise ValueError(f"unsupported text encoding mode: {text_encoding}")
     validate_patterns(exclude_patterns)
+    include_patterns = list(include_patterns or [])
+    validate_patterns(include_patterns)
+    if subdir is not None:
+        subdir = resolve_subdir(root, subdir)
+        if is_excluded(subdir, exclude_patterns):
+            raise ValueError(f"--subdir {subdir} is excluded by --exclude")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -676,6 +767,13 @@ def build_archive(
         header["chunk_size"] = chunk_size
     if text_encoding != "base64":
         header["text_encoding"] = text_encoding
+    if subdir is not None:
+        header["subdir"] = subdir
+
+    def selected(rel: str) -> bool:
+        if subdir is not None and not is_under(rel, subdir):
+            return False
+        return not include_patterns or matches_any(rel, include_patterns)
 
     entry_count = 0
     file_count = 0
@@ -690,9 +788,15 @@ def build_archive(
 
             if tracked_only:
                 files = sorted(
-                    tracked_paths(root, exclude_patterns, output_path.resolve()),
+                    (
+                        path
+                        for path in tracked_paths(root, exclude_patterns, output_path.resolve())
+                        if selected(path.relative_to(root).as_posix())
+                    ),
                     key=lambda p: p.as_posix(),
                 )
+                if not files and (include_patterns or subdir is not None):
+                    raise ValueError(no_match_message(include_patterns, subdir, tracked=True))
                 for directory in parent_dirs_for_tracked_files(root, files):
                     emit_json_line(handle, dir_record(root, directory))
                     entry_count += 1
@@ -700,9 +804,26 @@ def build_archive(
                 paths: Iterable[Path] = files
             else:
                 ignored = gitignored_paths(root) if respect_gitignore else None
-                paths = walked_paths(
-                    root, output_path.resolve(), include_git, exclude_patterns, ignored
+                start = None
+                if subdir is not None:
+                    parts = subdir.split("/")
+                    if ignored and any(
+                        "/".join(parts[: i + 1]) in ignored for i in range(len(parts))
+                    ):
+                        raise ValueError(
+                            f"--subdir {subdir} is ignored by .gitignore (use --no-gitignore)"
+                        )
+                    start = root.joinpath(*parts)
+                walked = walked_paths(
+                    root, output_path.resolve(), include_git, exclude_patterns, ignored, start
                 )
+                if include_patterns:
+                    walked = (
+                        path
+                        for path in walked
+                        if matches_any(safe_relative_path(root, path), include_patterns)
+                    )
+                paths = with_parent_dirs(root, walked)
 
             for path in paths:
                 if path.is_dir() and not path.is_symlink():
@@ -736,6 +857,9 @@ def build_archive(
                     byte_count += size
                     file_count += 1
                 entry_count += 1
+
+            if include_patterns and entry_count == 0:
+                raise ValueError(no_match_message(include_patterns, subdir, tracked=False))
 
             emit_json_line(
                 handle,
@@ -784,6 +908,8 @@ def main() -> int:
             text_encoding=args.text_encoding,
             respect_gitignore=args.respect_gitignore,
             fail_on_secrets=args.fail_on_secrets,
+            include_patterns=args.include,
+            subdir=args.subdir,
         )
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
