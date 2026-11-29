@@ -173,7 +173,8 @@ JSONL archive. `.gitignore`, `--exclude`, `--include`, `--subdir`,
 `--tracked-only` and the secret-file warnings work the same way in both
 formats.
 
-Markdown exports cannot be restored. `flat-unpack`, `flat-inspect` and
+`--format-version`, `--chunk-size` and `--text-encoding` only affect JSONL
+archives. Markdown exports cannot be restored. `flat-unpack`, `flat-inspect` and
 `flat-verify` reject them with a clear error.
 
 ## Text Encoding

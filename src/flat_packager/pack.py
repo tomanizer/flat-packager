@@ -142,7 +142,8 @@ def parse_args() -> argparse.Namespace:
         help=(
             "'jsonl' (default) writes a restorable archive. 'markdown' writes a "
             "one-way, human/LLM-readable export (file tree plus fenced file "
-            "bodies; binaries summarised) that flat-unpack cannot restore."
+            "bodies; binaries summarised) that flat-unpack cannot restore. "
+            "--format-version, --chunk-size and --text-encoding do not apply to it."
         ),
     )
     parser.add_argument(
