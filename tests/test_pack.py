@@ -573,5 +573,19 @@ class TextEncodingDefaultTests(PackTestCase):
         self.assertNotIn("text_encoding", header)
 
 
+class FormatSpecExampleTests(PackTestCase):
+    def test_format_spec_example_archive_is_valid(self) -> None:
+        spec = (Path(__file__).resolve().parents[1] / "docs" / "FORMAT.md").read_text(
+            encoding="utf-8"
+        )
+        example = spec.split("```jsonl\n", 1)[1].split("```", 1)[0]
+        self.archive.write_text(example, encoding="utf-8")
+        restored = self.restore()
+        self.assertEqual((restored / "README.md").read_text(), "# Demo\n")
+        self.assertEqual((restored / "src" / "app.py").read_text(), 'print("hi")\n')
+        self.assertEqual(len((restored / "logo.png").read_bytes()), 16)
+        self.assertTrue((restored / "empty").is_dir())
+
+
 if __name__ == "__main__":
     unittest.main()
