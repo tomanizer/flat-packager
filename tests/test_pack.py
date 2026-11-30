@@ -202,6 +202,37 @@ class ExcludeMatchingTests(unittest.TestCase):
         self.assertExcluded("fileA.txt", "file[!0-9].txt")
         self.assertExcluded("a?b", "a[?]b")
 
+    def test_character_class_edge_cases(self) -> None:
+        self.assertExcluded("1.txt", "[!-a]*")
+        self.assertKept("-.txt", "[!-a]*")
+        self.assertKept("a.txt", "[!-a]*")
+        self.assertExcluded("-x", "[a-]x")
+        self.assertExcluded("]x", "[]]x")
+        self.assertExcluded("ax", "[!]]x")
+        self.assertExcluded("[x", "[x")  # unclosed class is a literal '['
+        self.assertExcluded("bx", "[^a]x")
+
+    def test_newlines_in_names_are_matched(self) -> None:
+        self.assertExcluded("build/a\nb", "build/**")
+        self.assertExcluded("a\nb.log", "*.log")
+        self.assertExcluded("x/a\nb", "x/a?b")
+
+    def test_many_stars_do_not_backtrack_exponentially(self) -> None:
+        # The old regex translation took minutes here; this is linear.
+        pattern = "*a" * 30 + "b"
+        self.assertKept("a" * 5000, pattern)
+        self.assertKept("/".join(["a" * 50] * 50), "**/" * 20 + pattern)
+
+    def test_invalid_patterns_are_value_errors(self) -> None:
+        for pattern in ("", "/", "**", "/**", "**/**", "[z-a]"):
+            with self.subTest(pattern=pattern):
+                with self.assertRaises(ValueError):
+                    is_excluded("x", [pattern])
+
+    def test_whitespace_is_significant(self) -> None:
+        self.assertExcluded("data ", "data ")
+        self.assertKept("data", "data ")
+
     def test_walk_prunes_nested_excluded_directories(self) -> None:
         work = Path(tempfile.mkdtemp(prefix="flat-packager-pack-test-"))
         self.addCleanup(shutil.rmtree, work, ignore_errors=True)
