@@ -434,6 +434,49 @@ class RoundTripTests(unittest.TestCase):
             )
             self.assertEqual(stat.S_IMODE((output / "shared").stat().st_mode), expected)
 
+    @unittest.skipIf(os.name == "nt" or os.geteuid() == 0, "needs an unprivileged POSIX user")
+    def test_preserved_setuid_survives_file_content_flush(self) -> None:
+        # Linux and macOS clear setuid when an unprivileged process writes to
+        # a file, so the content must be flushed before the mode is applied.
+        content = b"#!/bin/sh\necho hi\n"
+        inline = file_record("inline.sh", content)
+        inline["mode"] = 0o4755
+        chunked: dict[str, object] = {
+            "type": "file",
+            "path": "chunked.sh",
+            "mode": 0o4755,
+            "size": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+            "encoding": "base64-chunks",
+            "chunks": 1,
+        }
+        chunk = {
+            "type": "chunk",
+            "path": "chunked.sh",
+            "index": 0,
+            "size": len(content),
+            "content": base64.b64encode(content).decode("ascii"),
+        }
+        archive = self.work_dir / "archive.flat.txt"
+        with archive.open("w", encoding="utf-8", newline="\n") as handle:
+            emit_json_line(handle, {"type": ARCHIVE_KIND, "version": 2})
+            for record in (inline, chunked, chunk):
+                emit_json_line(handle, record)
+            emit_json_line(handle, {"type": "end", "entries": 2, "files": 2})
+
+        output = self.work_dir / "output"
+        restore_archive(
+            archive_path=archive,
+            output_dir=output,
+            overwrite=False,
+            verify_only=False,
+            no_symlinks=False,
+            preserve_special_bits=True,
+        )
+        for name in ("inline.sh", "chunked.sh"):
+            self.assertEqual((output / name).read_bytes(), content)
+            self.assertEqual(stat.S_IMODE((output / name).stat().st_mode), 0o4755, name)
+
     def test_invalid_utf8_text_content_is_a_clean_error(self) -> None:
         archive = self.work_dir / "archive.flat.txt"
         write_archive(
