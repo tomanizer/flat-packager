@@ -26,6 +26,7 @@ from .archive import (
     open_archive_for_write,
 )
 from .patterns import matches_any, validate_patterns
+from .secret_files import looks_like_secret
 from .text_encoding import TEXT_ENCODING_CHOICES, path_looks_like_text, should_store_as_utf8
 
 # Text files up to this size may be stored inline as UTF-8; larger files are
@@ -58,6 +59,20 @@ def parse_args() -> argparse.Namespace:
         "--tracked-only",
         action="store_true",
         help="For local git checkouts, include only files tracked by git.",
+    )
+    parser.add_argument(
+        "--no-gitignore",
+        dest="respect_gitignore",
+        action="store_false",
+        help=(
+            "Pack files ignored by .gitignore too. By default, files git ignores "
+            "are skipped when the source is a git working tree."
+        ),
+    )
+    parser.add_argument(
+        "--fail-on-secrets",
+        action="store_true",
+        help="Fail instead of warning when a likely secret file (.env, *.pem, id_rsa, ...) would be packed.",
     )
     parser.add_argument(
         "--include-git",
@@ -279,11 +294,86 @@ def tracked_paths(
         yield path
 
 
+def gitignored_paths(root: Path) -> set[str] | None:
+    """Return the root-relative paths git ignores, or None outside a git work tree.
+
+    Ignored directories are returned as a single entry (``git ls-files
+    --directory``), so callers must prune them rather than look up each file.
+    """
+    try:
+        check = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+    except FileNotFoundError:
+        return None
+    if check.returncode != 0 or check.stdout.strip() != b"true":
+        return None
+
+    toplevel = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    toplevel_path = toplevel.stdout.decode("utf-8", errors="surrogateescape").strip()
+    if toplevel.returncode != 0 or not toplevel_path:
+        return None
+    if Path(toplevel_path).resolve() != root.resolve():
+        # The source is a subdirectory of an enclosing repository. Only apply
+        # that repository's ignore rules if the source is actually part of it;
+        # otherwise (e.g. a project under a home-directory dotfiles repo that
+        # ignores '*') they could silently drop every file.
+        tracked = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", "--", "."],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        if tracked.returncode != 0 or not tracked.stdout:
+            warn(
+                f"source is inside the git repository at {toplevel_path} but has no "
+                "tracked files there; not applying its .gitignore rules"
+            )
+            return None
+
+    try:
+        result = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(root),
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except subprocess.CalledProcessError as exc:
+        message = exc.stderr.decode("utf-8", errors="replace").strip()
+        raise ValueError(f"git ls-files failed while reading .gitignore rules: {message}") from exc
+
+    ignored = {
+        raw.decode("utf-8", errors="surrogateescape").rstrip("/")
+        for raw in result.stdout.split(b"\0")
+        if raw
+    }
+    if "." in ignored:
+        warn("the source directory itself is ignored by git; not applying .gitignore rules")
+        return None
+    return ignored
+
+
 def walked_paths(
     root: Path,
     output_path: Path,
     include_git: bool,
     exclude_patterns: list[str],
+    ignored: set[str] | None = None,
 ) -> Iterator[Path]:
     for current_root, dir_names, file_names in os.walk(root, topdown=True):
         current = Path(current_root)
@@ -297,6 +387,8 @@ def walked_paths(
             if not include_git and rel == ".git":
                 continue
             if is_excluded(rel, exclude_patterns):
+                continue
+            if ignored and rel in ignored:
                 continue
             if path.is_symlink():
                 symlink_dirs.append(path)
@@ -313,6 +405,8 @@ def walked_paths(
             path = current / name
             rel = f"{rel_current}/{name}" if rel_current else name
             if is_excluded(rel, exclude_patterns):
+                continue
+            if ignored and rel in ignored:
                 continue
             if is_output_file(path, output_path):
                 continue
@@ -546,7 +640,16 @@ def build_archive(
     compression: str = "auto",
     text_encoding: str = "base64",
     max_inline_text_bytes: int = DEFAULT_MAX_INLINE_TEXT_BYTES,
+    respect_gitignore: bool = False,
+    fail_on_secrets: bool = False,
 ) -> tuple[int, int]:
+    """Write an archive of ``root`` to ``output_path``.
+
+    ``respect_gitignore`` skips files git ignores when walking a git working
+    tree (the ``flat-pack`` CLI enables it by default). Likely secret files are
+    reported on stderr, or rejected with ``fail_on_secrets``. If packing fails,
+    the partially written archive is removed.
+    """
     if format_version not in (1, 2):
         raise ValueError(f"unsupported archive format version: {format_version}")
     if chunk_size <= 0:
@@ -580,59 +683,74 @@ def build_archive(
     chunk_count = 0
     byte_count = 0
 
-    with open_archive_for_write(output_path, compression=compression) as handle:
-        emit_json_line(handle, header)
+    try:
+        with open_archive_for_write(output_path, compression=compression) as handle:
+            emit_json_line(handle, header)
 
-        if tracked_only:
-            files = sorted(
-                tracked_paths(root, exclude_patterns, output_path.resolve()),
-                key=lambda p: p.as_posix(),
-            )
-            for directory in parent_dirs_for_tracked_files(root, files):
-                emit_json_line(handle, dir_record(root, directory))
-                entry_count += 1
-                dir_count += 1
-            paths: Iterable[Path] = files
-        else:
-            paths = walked_paths(root, output_path.resolve(), include_git, exclude_patterns)
-
-        for path in paths:
-            if path.is_dir() and not path.is_symlink():
-                record = dir_record(root, path)
-                dir_count += 1
-                emit_json_line(handle, record)
-            elif path.is_symlink():
-                record = symlink_record(root, path)
-                symlink_count += 1
-                emit_json_line(handle, record)
-            else:
-                chunks, size = emit_file_records(
-                    handle,
-                    root,
-                    path,
-                    max_file_bytes,
-                    format_version,
-                    chunk_size,
-                    text_encoding,
-                    max_inline_text_bytes,
+            if tracked_only:
+                files = sorted(
+                    tracked_paths(root, exclude_patterns, output_path.resolve()),
+                    key=lambda p: p.as_posix(),
                 )
-                chunk_count += chunks
-                byte_count += size
-                file_count += 1
-            entry_count += 1
+                for directory in parent_dirs_for_tracked_files(root, files):
+                    emit_json_line(handle, dir_record(root, directory))
+                    entry_count += 1
+                    dir_count += 1
+                paths: Iterable[Path] = files
+            else:
+                ignored = gitignored_paths(root) if respect_gitignore else None
+                paths = walked_paths(
+                    root, output_path.resolve(), include_git, exclude_patterns, ignored
+                )
 
-        emit_json_line(
-            handle,
-            {
-                "type": "end",
-                "entries": entry_count,
-                "files": file_count,
-                "dirs": dir_count,
-                "symlinks": symlink_count,
-                "chunks": chunk_count,
-                "bytes": byte_count,
-            },
-        )
+            for path in paths:
+                if path.is_dir() and not path.is_symlink():
+                    record = dir_record(root, path)
+                    dir_count += 1
+                    emit_json_line(handle, record)
+                elif path.is_symlink():
+                    record = symlink_record(root, path)
+                    symlink_count += 1
+                    emit_json_line(handle, record)
+                else:
+                    rel = safe_relative_path(root, path)
+                    if looks_like_secret(rel):
+                        if fail_on_secrets:
+                            raise ValueError(
+                                f"refusing to pack likely secret file: {rel} "
+                                "(exclude it with --exclude, or drop --fail-on-secrets)"
+                            )
+                        warn(f"packing likely secret file: {rel}")
+                    chunks, size = emit_file_records(
+                        handle,
+                        root,
+                        path,
+                        max_file_bytes,
+                        format_version,
+                        chunk_size,
+                        text_encoding,
+                        max_inline_text_bytes,
+                    )
+                    chunk_count += chunks
+                    byte_count += size
+                    file_count += 1
+                entry_count += 1
+
+            emit_json_line(
+                handle,
+                {
+                    "type": "end",
+                    "entries": entry_count,
+                    "files": file_count,
+                    "dirs": dir_count,
+                    "symlinks": symlink_count,
+                    "chunks": chunk_count,
+                    "bytes": byte_count,
+                },
+            )
+    except BaseException:
+        output_path.unlink(missing_ok=True)
+        raise
 
     return entry_count, file_count
 
@@ -663,6 +781,8 @@ def main() -> int:
             chunk_size=args.chunk_size,
             compression=args.compress,
             text_encoding=args.text_encoding,
+            respect_gitignore=args.respect_gitignore,
+            fail_on_secrets=args.fail_on_secrets,
         )
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
