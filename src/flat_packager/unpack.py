@@ -154,6 +154,9 @@ def create_new_file(root: Path, rel_path: str) -> tuple[Any, Path]:
 def apply_file_mode(handle: Any, target: Path, mode: int | None) -> None:
     if mode is None:
         return
+    # Flush buffered content first: a later write by an unprivileged process
+    # makes the kernel clear setuid/setgid, undoing --preserve-special-bits.
+    handle.flush()
     if hasattr(os, "fchmod"):
         os.fchmod(handle.fileno(), mode)
     else:
