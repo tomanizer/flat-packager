@@ -5,7 +5,6 @@ import unittest
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import flat_packager

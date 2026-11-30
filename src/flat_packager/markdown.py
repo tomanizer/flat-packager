@@ -21,8 +21,8 @@ from typing import TextIO
 from .archive import MARKDOWN_MARKER, open_archive_for_write
 from .pack import (
     DEFAULT_MAX_INLINE_TEXT_BYTES,
-    ensure_unchanged,
     changed_while_packing,
+    ensure_unchanged,
     normalise_selection,
     open_source_file,
     read_up_to,
@@ -243,8 +243,8 @@ def write_file_body(
                     f"### {code_span(rel)}\n\n{fence}{language_for(rel)}\n{text}{fence}\n\n"
                 )
                 return None, expected
-            digest = hashlib.sha256(content).hexdigest()
-            return f"- {code_span(rel)}: binary, {expected} bytes, sha256 `{digest}`", expected
+            content_sha = hashlib.sha256(content).hexdigest()
+            return f"- {code_span(rel)}: binary, {expected} bytes, sha256 `{content_sha}`", expected
 
         digest = hashlib.sha256()
         first = read_up_to(fd, _SNIFF_BYTES)

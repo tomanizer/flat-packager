@@ -7,7 +7,6 @@ import binascii
 import hashlib
 from typing import Any
 
-
 INLINE_ENCODINGS = frozenset({"base64", "utf8"})
 
 

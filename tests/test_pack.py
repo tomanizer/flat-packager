@@ -11,7 +11,6 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from flat_packager.archive import read_json_lines
@@ -388,7 +387,9 @@ class StreamingPackTests(PackTestCase):
             chunk_size=4096,
             max_inline_text_bytes=1024,
         )
-        records = {r.get("path"): r for _l, r in read_json_lines(self.archive) if r.get("type") == "file"}
+        records = {
+            r.get("path"): r for _l, r in read_json_lines(self.archive) if r.get("type") == "file"
+        }
         self.assertEqual(records["small.py"]["encoding"], "utf8")
         self.assertEqual(records["big.py"]["encoding"], "base64-chunks")
         restored = self.restore()
@@ -403,7 +404,9 @@ class StreamingPackTests(PackTestCase):
         (self.source / "a.bin").write_bytes(bytes(range(256)) * 10)
         (self.source / "b.py").write_text("x = 1\n")
         pack(self.source, self.archive, format_version=1, text_encoding="auto")
-        records = {r.get("path"): r for _l, r in read_json_lines(self.archive) if r.get("type") == "file"}
+        records = {
+            r.get("path"): r for _l, r in read_json_lines(self.archive) if r.get("type") == "file"
+        }
         self.assertEqual(records["a.bin"]["encoding"], "base64")
         self.assertEqual(records["b.py"]["encoding"], "utf8")
         restored = self.restore()
@@ -493,12 +496,20 @@ class GitignoreTests(PackTestCase):
 
         self.make_repo()
         argv = ["flat-pack", str(self.source), str(self.archive)]
-        with patch.object(sys, "argv", argv), redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+        with (
+            patch.object(sys, "argv", argv),
+            redirect_stderr(io.StringIO()),
+            redirect_stdout(io.StringIO()),
+        ):
             self.assertEqual(pack_main(), 0)
         self.assertNotIn(".env", archive_paths(self.archive))
 
         self.archive.unlink()
-        with patch.object(sys, "argv", argv + ["--no-gitignore"]), redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+        with (
+            patch.object(sys, "argv", argv + ["--no-gitignore"]),
+            redirect_stderr(io.StringIO()),
+            redirect_stdout(io.StringIO()),
+        ):
             self.assertEqual(pack_main(), 0)
         self.assertIn(".env", archive_paths(self.archive))
 
@@ -542,7 +553,11 @@ class TextEncodingDefaultTests(PackTestCase):
         from flat_packager.pack import main as pack_main
 
         argv = ["flat-pack", str(self.source), str(self.archive), *extra]
-        with patch.object(sys, "argv", argv), redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+        with (
+            patch.object(sys, "argv", argv),
+            redirect_stderr(io.StringIO()),
+            redirect_stdout(io.StringIO()),
+        ):
             self.assertEqual(pack_main(), 0)
         return {
             r["path"]: r for _l, r in read_json_lines(self.archive) if r.get("type") == "file"

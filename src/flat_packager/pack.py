@@ -12,9 +12,10 @@ import stat
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable, Iterator, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, Iterator, Sequence, TextIO
+from typing import TextIO
 from urllib.parse import urlsplit
 
 from .archive import (
@@ -72,7 +73,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--fail-on-secrets",
         action="store_true",
-        help="Fail instead of warning when a likely secret file (.env, *.pem, id_rsa, ...) would be packed.",
+        help=(
+            "Fail instead of warning when a likely secret file "
+            "(.env, *.pem, id_rsa, ...) would be packed."
+        ),
     )
     parser.add_argument(
         "--include-git",
@@ -325,8 +329,7 @@ def tracked_paths(
         result = subprocess.run(
             ["git", "-C", str(root), "ls-files", "-z", "--recurse-submodules"],
             check=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
         )
     except FileNotFoundError as exc:
         raise SystemExit("git is required for --tracked-only") from exc
@@ -414,8 +417,7 @@ def gitignored_paths(root: Path) -> set[str] | None:
                 "--directory",
             ],
             check=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
         )
     except subprocess.CalledProcessError as exc:
         message = exc.stderr.decode("utf-8", errors="replace").strip()
@@ -735,8 +737,8 @@ def emit_chunked_file(
             },
         )
         spool.seek(0)
-        for line in spool:
-            handle.write(line.decode("utf-8"))
+        for raw_line in spool:
+            handle.write(raw_line.decode("utf-8"))
 
     return chunk_count, total
 
