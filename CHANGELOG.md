@@ -24,6 +24,10 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- `--include GLOB` (repeatable) to pack only matching paths. It uses the same
+  gitignore-style syntax as `--exclude`, which is applied afterwards.
+- `--subdir PATH` to pack a single directory. Archive paths stay relative to
+  the repository root, and the header records `subdir`.
 - Warnings for likely secret files (`.env`, `*.pem`, `*.key`, `id_rsa*`,
   `.npmrc`, `credentials*.json`, ...) and `--fail-on-secrets` to turn them
   into an error.

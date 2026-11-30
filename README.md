@@ -118,6 +118,23 @@ flat-pack /path/to/repo repo.flat.txt --text-encoding base64
 - Excluding a directory excludes everything inside it. A trailing `/` is
   allowed and ignored.
 
+To pack only part of a repository, use `--subdir` for one directory and
+`--include` for globs, which use the same syntax as `--exclude`. They can be
+combined. Archive paths stay relative to the repository root, so a restore
+recreates the familiar layout:
+
+```bash
+flat-pack /path/to/repo src.flat.txt --subdir src/mypkg
+flat-pack owner/repo py.flat.txt --include "**/*.py" --include README.md
+flat-pack /path/to/repo docs.flat.txt --subdir docs --include "*.md" --exclude drafts
+```
+
+An `--include` pattern that matches a directory includes everything below it.
+`--exclude` and `.gitignore` are still applied, and parent directories of
+included files are recorded with their modes. Packing fails if `--include`
+matches nothing, or if `--subdir` is missing, is not a directory, or is a
+symlink.
+
 Paths must be valid UTF-8. Packing fails with a clear error on other file
 names, so rename or exclude them.
 

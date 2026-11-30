@@ -42,6 +42,7 @@ are processed in order, in a single pass.
 | `format`       | string  | no       | `"inline-jsonl"` (v1) or `"chunked-jsonl"` (v2). |
 | `chunk_size`   | integer | no       | v2 only: maximum decoded bytes per chunk used by the writer. |
 | `text_encoding`| string  | no       | Writer's text mode (`"auto"` or `"utf8"`). Omitted for `"base64"`. |
+| `subdir`       | string  | no       | Set when only this root-relative directory was packed (`--subdir`). Paths stay root-relative. |
 
 Only `type` and `version` are validated. The other fields are informational.
 Readers MUST ignore header fields they do not know.
