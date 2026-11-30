@@ -3,9 +3,11 @@ from __future__ import annotations
 import io
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -201,6 +203,39 @@ class ExcludeMatchingTests(unittest.TestCase):
         self.assertKept("fileA.txt", "file[0-9].txt")
         self.assertExcluded("fileA.txt", "file[!0-9].txt")
         self.assertExcluded("a?b", "a[?]b")
+
+    def test_character_class_edge_cases(self) -> None:
+        self.assertExcluded("1.txt", "[!-a]*")
+        self.assertKept("-.txt", "[!-a]*")
+        self.assertKept("a.txt", "[!-a]*")
+        self.assertExcluded("-x", "[a-]x")
+        self.assertExcluded("]x", "[]]x")
+        self.assertExcluded("ax", "[!]]x")
+        self.assertExcluded("[x", "[x")  # unclosed class is a literal '['
+        self.assertExcluded("[z-a", "[z-a")  # unclosed, so no range to reject
+        self.assertKept("z", "[z-a")
+        self.assertExcluded("bx", "[^a]x")
+
+    def test_newlines_in_names_are_matched(self) -> None:
+        self.assertExcluded("build/a\nb", "build/**")
+        self.assertExcluded("a\nb.log", "*.log")
+        self.assertExcluded("x/a\nb", "x/a?b")
+
+    def test_many_stars_do_not_backtrack_exponentially(self) -> None:
+        # The old regex translation took minutes here; this is linear.
+        pattern = "*a" * 30 + "b"
+        self.assertKept("a" * 5000, pattern)
+        self.assertKept("/".join(["a" * 50] * 50), "**/" * 20 + pattern)
+
+    def test_invalid_patterns_are_value_errors(self) -> None:
+        for pattern in ("", "/", "**", "/**", "**/**", "[z-a]"):
+            with self.subTest(pattern=pattern):
+                with self.assertRaises(ValueError):
+                    is_excluded("x", [pattern])
+
+    def test_whitespace_is_significant(self) -> None:
+        self.assertExcluded("data ", "data ")
+        self.assertKept("data", "data ")
 
     def test_walk_prunes_nested_excluded_directories(self) -> None:
         work = Path(tempfile.mkdtemp(prefix="flat-packager-pack-test-"))
@@ -441,6 +476,88 @@ class GitignoreTests(PackTestCase):
                         "src/generated", "src/generated/g.py"):
             self.assertNotIn(dropped, paths)
         self.restore()
+
+    def test_gitignore_rules_inside_checked_out_submodules_apply(self) -> None:
+        def make_repo(path: Path, ignore: str, tracked: str) -> None:
+            path.mkdir()
+            self.init_git_repo(path)
+            (path / ".gitignore").write_text(ignore, encoding="utf-8")
+            (path / tracked).write_text("tracked\n", encoding="utf-8")
+            git(path, "add", ".")
+            git(path, "commit", "-q", "-m", "init")
+
+        make_repo(self.work_dir / "inner-origin", "inner-secret.txt\n", "inner.py")
+        make_repo(self.work_dir / "sub-origin", "private.txt\ncache/\n", "lib.py")
+        sub_origin = self.work_dir / "sub-origin"
+        git(sub_origin, "submodule", "add", "-q", str(self.work_dir / "inner-origin"), "inner")
+        git(sub_origin, "commit", "-q", "-m", "nested")
+
+        self.init_git_repo()
+        (self.source / "main.py").write_text("y = 2\n", encoding="utf-8")
+        git(self.source, "submodule", "add", "-q", str(sub_origin), "vendor/sub")
+        git(self.source, "submodule", "update", "-q", "--init", "--recursive")
+        git(self.source, "commit", "-q", "-m", "init")
+        sub = self.source / "vendor" / "sub"
+        (sub / "private.txt").write_text("secret\n", encoding="utf-8")
+        (sub / "cache").mkdir()
+        (sub / "cache" / "blob").write_text("cached\n", encoding="utf-8")
+        (sub / "inner" / "inner-secret.txt").write_text("secret\n", encoding="utf-8")
+        (sub / "new.py").write_text("untracked but not ignored\n", encoding="utf-8")
+
+        pack(self.source, self.archive, respect_gitignore=True)
+        paths = archive_paths(self.archive)
+        for kept in ("main.py", "vendor/sub/lib.py", "vendor/sub/new.py",
+                     "vendor/sub/inner/inner.py"):
+            self.assertIn(kept, paths)
+        for dropped in ("vendor/sub/private.txt", "vendor/sub/cache",
+                        "vendor/sub/cache/blob", "vendor/sub/inner/inner-secret.txt"):
+            self.assertNotIn(dropped, paths)
+
+    def test_embedded_repo_without_gitmodules_keeps_its_ignore_rules(self) -> None:
+        self.init_git_repo()
+        (self.source / "a.py").write_text("a\n", encoding="utf-8")
+        inner = self.source / "inner"
+        inner.mkdir()
+        self.init_git_repo(inner)
+        (inner / ".gitignore").write_text("secret.txt\n", encoding="utf-8")
+        (inner / "x.py").write_text("x\n", encoding="utf-8")
+        git(inner, "add", ".")
+        git(inner, "commit", "-q", "-m", "inner")
+        git(self.source, "add", "a.py", "inner")  # a gitlink, no .gitmodules
+        (inner / "secret.txt").write_text("secret\n", encoding="utf-8")
+
+        with redirect_stderr(io.StringIO()):
+            pack(self.source, self.archive, respect_gitignore=True)
+        paths = archive_paths(self.archive)
+        self.assertIn("inner/x.py", paths)
+        self.assertNotIn("inner/secret.txt", paths)
+
+    def test_unreadable_submodule_is_packed_without_its_rules(self) -> None:
+        self.init_git_repo()
+        (self.source / "main.py").write_text("y = 2\n", encoding="utf-8")
+        (self.source / ".gitmodules").write_text(
+            '[submodule "sub"]\n\tpath = sub\n\turl = ./nowhere\n', encoding="utf-8"
+        )
+        sub_origin = self.work_dir / "sub-origin"
+        sub_origin.mkdir()
+        self.init_git_repo(sub_origin)
+        (sub_origin / "lib.py").write_text("x\n", encoding="utf-8")
+        git(sub_origin, "add", ".")
+        git(sub_origin, "commit", "-q", "-m", "sub")
+        head = subprocess.run(
+            ["git", "-C", str(sub_origin), "rev-parse", "HEAD"],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        git(self.source, "update-index", "--add", "--cacheinfo", f"160000,{head},sub")
+        (self.source / "sub").mkdir()
+        (self.source / "sub" / ".git").write_text("gitdir: /nonexistent/modules/sub\n")
+        (self.source / "sub" / "lib.py").write_text("x\n", encoding="utf-8")
+
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            pack(self.source, self.archive, respect_gitignore=True)
+        self.assertIn("not applying .gitignore rules inside submodule sub", stderr.getvalue())
+        self.assertIn("sub/lib.py", archive_paths(self.archive))
 
     def test_tracked_file_matching_gitignore_is_kept(self) -> None:
         self.make_repo()
@@ -726,6 +843,142 @@ class IncludeAndSubdirTests(PackTestCase):
         self.assertEqual(files, {"src/a.py", "src/pkg/b.py", "src/pkg/deep/c.py",
                                  "src/pkg/data.json"})
 
+
+    def test_subdir_keeps_significant_whitespace(self) -> None:
+        (self.source / "data").mkdir()
+        (self.source / "data" / "plain.txt").write_text("plain\n")
+        (self.source / "data ").mkdir()
+        (self.source / "data " / "spaced.txt").write_text("spaced\n")
+        pack(self.source, self.archive, subdir="data ")
+        files = {p for p, t in archive_paths(self.archive).items() if t == "file"}
+        self.assertEqual(files, {"data /spaced.txt"})
+
+    def test_subdir_inside_git_metadata_needs_include_git(self) -> None:
+        self.init_git_repo()
+        (self.source / "a.txt").write_text("a\n")
+        for subdir in (".git", ".git/refs"):
+            with self.subTest(subdir=subdir):
+                with self.assertRaisesRegex(ValueError, "--include-git"):
+                    pack(self.source, self.archive, subdir=subdir)
+        pack(self.source, self.archive, subdir=".git", include_git=True)
+        self.assertIn(".git/HEAD", archive_paths(self.archive))
+
+    @unittest.skipIf(sys.platform == "darwin" or os.name == "nt", "filesystem requires UTF-8 names")
+    def test_unselected_non_utf8_names_do_not_fail_include(self) -> None:
+        (self.source / "keep.py").write_text("keep\n")
+        try:
+            os.mkdir(os.fsencode(self.source) + b"/d\xff")
+            with open(os.fsencode(self.source) + b"/d\xff/x.bin", "wb") as handle:
+                handle.write(b"x")
+            with open(os.fsencode(self.source) + b"/f\xff.bin", "wb") as handle:
+                handle.write(b"x")
+        except OSError as exc:
+            self.skipTest(f"cannot create non-UTF-8 filename: {exc}")
+        pack(self.source, self.archive, include_patterns=["*.py"])
+        self.assertEqual(archive_paths(self.archive), {"keep.py": "file"})
+        with self.assertRaisesRegex(ValueError, "not valid UTF-8"):
+            pack(self.source, self.archive, include_patterns=["*.bin"])
+
+
+class NestedGitMetadataTests(PackTestCase):
+    def test_nested_git_dirs_and_pointer_files_are_skipped(self) -> None:
+        (self.source / "nested" / ".git").mkdir(parents=True)
+        (self.source / "nested" / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+        (self.source / "nested" / "code.py").write_text("x\n")
+        (self.source / "sub").mkdir()
+        (self.source / "sub" / ".git").write_text("gitdir: ../.git/modules/sub\n")
+        (self.source / "sub" / "lib.py").write_text("y\n")
+
+        pack(self.source, self.archive)
+        paths = archive_paths(self.archive)
+        self.assertIn("nested/code.py", paths)
+        self.assertIn("sub/lib.py", paths)
+        self.assertFalse([p for p in paths if ".git" in p.split("/")], paths)
+
+        pack(self.source, self.archive, include_git=True)
+        paths = archive_paths(self.archive)
+        self.assertIn("nested/.git/HEAD", paths)
+        self.assertIn("sub/.git", paths)
+
+    def test_subdir_git_metadata_check_is_case_insensitive(self) -> None:
+        self.init_git_repo()
+        (self.source / "a.txt").write_text("a\n")
+        if not (self.source / ".GIT").exists():  # case-sensitive filesystem
+            (self.source / ".GIT").mkdir()
+            (self.source / ".GIT" / "HEAD").write_text("x\n")
+        with self.assertRaisesRegex(ValueError, "--include-git"):
+            pack(self.source, self.archive, subdir=".GIT")
+        pack(self.source, self.archive)
+        self.assertFalse(
+            [p for p in archive_paths(self.archive) if p.split("/")[0].lower() == ".git"]
+        )
+
+    def test_rejected_selection_leaves_existing_output_alone(self) -> None:
+        self.init_git_repo()
+        (self.source / ".gitignore").write_text("build/\n")
+        (self.source / "build").mkdir()
+        (self.source / "build" / "x.o").write_text("x\n")
+        (self.source / "a.txt").write_text("a\n")
+        self.archive.write_text("previous archive\n")
+        for subdir, message in ((".git", "--include-git"), ("build", "ignored by .gitignore")):
+            with self.subTest(subdir=subdir):
+                with self.assertRaisesRegex(ValueError, message):
+                    pack(self.source, self.archive, subdir=subdir, respect_gitignore=True)
+                self.assertEqual(self.archive.read_text(), "previous archive\n")
+        with self.assertRaisesRegex(ValueError, "matched nothing"):
+            pack(self.source, self.archive, tracked_only=True, include_patterns=["*.nope"])
+        self.assertEqual(self.archive.read_text(), "previous archive\n")
+
+
+class FailedOutputTests(PackTestCase):
+    def test_failed_pack_never_removes_a_device_or_hides_the_error(self) -> None:
+        if not os.path.exists(os.devnull) or os.name == "nt":
+            self.skipTest("needs /dev/null")
+        (self.source / ".env").write_text("TOKEN=x\n")
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "refusing to pack likely secret"):
+                pack(self.source, Path(os.devnull), fail_on_secrets=True)
+        self.assertTrue(stat.S_ISCHR(os.stat(os.devnull).st_mode))
+
+    def test_include_matching_nothing_leaves_existing_output_alone(self) -> None:
+        (self.source / "a.txt").write_text("a\n")
+        self.archive.write_text("previous archive\n")
+        with self.assertRaisesRegex(ValueError, "matched nothing"):
+            pack(self.source, self.archive, include_patterns=["nomatch*"])
+        self.assertEqual(self.archive.read_text(), "previous archive\n")
+
+    def test_chunked_pack_to_dev_null_spools_to_temp_dir(self) -> None:
+        if not os.path.exists(os.devnull) or os.name == "nt":
+            self.skipTest("needs /dev/null")
+        (self.source / "big.bin").write_bytes(os.urandom(5 * 1024 * 1024))
+        pack(self.source, Path(os.devnull))
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                     "needs an unprivileged POSIX user")
+    def test_chunked_pack_into_read_only_directory_with_writable_output(self) -> None:
+        (self.source / "big.bin").write_bytes(os.urandom(5 * 1024 * 1024))
+        ro = self.work_dir / "ro"
+        ro.mkdir()
+        output = ro / "out.jsonl"
+        output.write_text("old\n")
+        ro.chmod(0o555)
+        self.addCleanup(ro.chmod, 0o755)
+        pack(self.source, output)
+        self.assertIn("big.bin", archive_paths(output))
+
+    @unittest.skipUnless(sys.platform == "darwin", "git precomposes Unicode names on macOS")
+    def test_ignored_decomposed_unicode_names_are_skipped(self) -> None:
+        self.init_git_repo()
+        (self.source / ".gitignore").write_text("*.log\n")
+        nfd = unicodedata.normalize("NFD", "caf\u00e9.log")
+        with open(os.path.join(os.fsencode(self.source), nfd.encode("utf-8")), "wb") as handle:
+            handle.write(b"x")
+        (self.source / "plain.log").write_text("x\n")
+        (self.source / "keep.txt").write_text("k\n")
+        pack(self.source, self.archive, respect_gitignore=True)
+        paths = archive_paths(self.archive)
+        self.assertIn("keep.txt", paths)
+        self.assertEqual([p for p in paths if p.endswith(".log")], [])
 
 class OutputHandlingTests(PackTestCase):
     def test_chunk_spool_lives_next_to_the_output(self) -> None:

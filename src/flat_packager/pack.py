@@ -6,12 +6,14 @@ import argparse
 import base64
 import errno
 import hashlib
+import itertools
 import os
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from collections.abc import Iterable, Iterator, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -81,7 +83,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--include-git",
         action="store_true",
-        help="Include the .git directory when walking a local directory.",
+        help=(
+            "Include git metadata (.git directories, and the .git pointer files of "
+            "submodules and worktrees) when walking a local directory."
+        ),
     )
     parser.add_argument(
         "--exclude",
@@ -273,6 +278,14 @@ def is_excluded(path: str, patterns: Iterable[str]) -> bool:
     return matches_any(path, patterns)
 
 
+def is_valid_utf8(rel: str) -> bool:
+    try:
+        rel.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def safe_relative_path(root: Path, path: Path) -> str:
     rel = path.relative_to(root).as_posix()
     if rel == "." or rel.startswith("../") or rel.startswith("/"):
@@ -313,7 +326,10 @@ def record_skipped(
             prefix = "/".join(parts[:index])
             if matches_any(prefix, patterns):
                 is_leaf = index == len(parts)
-                skipped.add(prefix + ("/" if is_dir or not is_leaf else ""))
+                if is_valid_utf8(prefix):
+                    # A name that is not UTF-8 could never be archived, and
+                    # listing it would break the UTF-8 Markdown output.
+                    skipped.add(prefix + ("/" if is_dir or not is_leaf else ""))
                 break
     return True
 
@@ -403,47 +419,110 @@ def gitignored_paths(root: Path) -> set[str] | None:
             )
             return None
 
+    ignored = ignored_here(root)
+    if "." in ignored:
+        warn("the source directory itself is ignored by git; not applying .gitignore rules")
+        return None
+    ignored.update(submodule_ignores(root))
+    return ignored
+
+
+def git_ls_files(worktree: Path, *args: str) -> list[str]:
     try:
         result = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(root),
-                "ls-files",
-                "-z",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "--directory",
-            ],
+            ["git", "-C", str(worktree), "ls-files", "-z", *args],
             check=True,
             capture_output=True,
         )
     except subprocess.CalledProcessError as exc:
         message = exc.stderr.decode("utf-8", errors="replace").strip()
         raise ValueError(f"git ls-files failed while reading .gitignore rules: {message}") from exc
-
-    ignored = {
-        raw.decode("utf-8", errors="surrogateescape").rstrip("/")
+    return [
+        raw.decode("utf-8", errors="surrogateescape")
         for raw in result.stdout.split(b"\0")
         if raw
+    ]
+
+
+def ignore_key(rel: str) -> str:
+    """Normalise a path for comparison with git's ignored-paths output.
+
+    On macOS git defaults to core.precomposeunicode and prints names in NFC,
+    while os.walk returns names as stored on disk, which may be NFD.
+    """
+    if sys.platform == "darwin":
+        return unicodedata.normalize("NFC", rel)
+    return rel
+
+
+def ignored_here(worktree: Path) -> set[str]:
+    """Paths (relative to ``worktree``) that git ignores in this repository,
+    as :func:`ignore_key` keys."""
+    return {
+        ignore_key(path.rstrip("/"))
+        for path in git_ls_files(
+            worktree, "--others", "--ignored", "--exclude-standard", "--directory"
+        )
     }
-    if "." in ignored:
-        warn("the source directory itself is ignored by git; not applying .gitignore rules")
-        return None
-    return ignored
+
+
+def gitlinks(worktree: Path) -> list[str]:
+    """Paths of gitlinks (submodules, embedded repos) at or below ``worktree``.
+
+    ``ls-files --stage`` lists the whole index, so lines are filtered as bytes
+    and only the (usually few) gitlinks are decoded.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(worktree), "ls-files", "-z", "--stage", "--", "."],
+            check=True,
+            capture_output=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        message = exc.stderr.decode("utf-8", errors="replace").strip()
+        raise ValueError(f"git ls-files failed while reading .gitignore rules: {message}") from exc
+    return [
+        raw.partition(b"\t")[2].decode("utf-8", errors="surrogateescape")
+        for raw in result.stdout.split(b"\0")
+        if raw.startswith(b"160000 ")
+    ]
+
+
+def submodule_ignores(worktree: Path) -> set[str]:
+    """Ignored paths inside the checked-out submodules below ``worktree``.
+
+    The superproject's query does not evaluate a submodule's own ignore rules
+    (``ls-files --others`` has no ``--recurse-submodules``), so each one is
+    queried separately, recursively. This also covers repositories embedded
+    with a plain ``git add`` (gitlinks without a ``.gitmodules`` entry). A
+    submodule git cannot read (e.g. a broken ``.git`` pointer) is packed
+    without its rules, with a warning.
+    """
+    found: set[str] = set()
+    for rel in gitlinks(worktree):
+        submodule = worktree / rel
+        if not (submodule / ".git").exists():
+            continue  # not checked out; nothing to walk
+        try:
+            nested = ignored_here(submodule) - {"."}
+            nested |= submodule_ignores(submodule)
+        except ValueError as exc:
+            warn(f"not applying .gitignore rules inside submodule {rel}: {exc}")
+            continue
+        found.update(ignore_key(f"{rel}/{path}") for path in nested)
+    return found
 
 
 def resolve_subdir(root: Path, subdir: str) -> str:
     """Validate ``--subdir`` and return it as a normalised root-relative path."""
-    rel = subdir.strip()
+    rel = subdir
     while rel.startswith("./"):
         rel = rel[2:]
     rel = rel.rstrip("/")
     parts = rel.split("/")
     if (
         not rel
-        or subdir.strip().startswith("/")
+        or subdir.startswith("/")
         or "\\" in rel
         or "\0" in rel
         or any(part in ("", ".", "..") for part in parts)
@@ -498,18 +577,20 @@ def walked_paths(
 ) -> Iterator[Path]:
     for current_root, dir_names, file_names in os.walk(start or root, topdown=True):
         current = Path(current_root)
-        rel_current = "" if current == root else safe_relative_path(root, current)
+        # Names are validated as UTF-8 only when a path is emitted, so entries
+        # that --include leaves out cannot fail the pack.
+        rel_current = "" if current == root else current.relative_to(root).as_posix()
 
         kept_dirs = []
         symlink_dirs = []
         for name in sorted(dir_names):
             path = current / name
             rel = f"{rel_current}/{name}" if rel_current else name
-            if not include_git and rel == ".git":
+            if not include_git and is_git_metadata_name(name):
                 continue
             if is_excluded(rel, exclude_patterns):
                 continue
-            if ignored and rel in ignored:
+            if ignored and ignore_key(rel) in ignored:
                 continue
             if record_skipped(rel, default_excludes, skipped, is_dir=True):
                 continue
@@ -527,9 +608,12 @@ def walked_paths(
         for name in sorted(file_names):
             path = current / name
             rel = f"{rel_current}/{name}" if rel_current else name
+            if not include_git and is_git_metadata_name(name):
+                # A submodule's or worktree's "gitdir:" pointer file.
+                continue
             if is_excluded(rel, exclude_patterns):
                 continue
-            if ignored and rel in ignored:
+            if ignored and ignore_key(rel) in ignored:
                 continue
             if record_skipped(rel, default_excludes, skipped):
                 continue
@@ -786,6 +870,11 @@ def normalise_selection(
     return includes, subdir
 
 
+def is_git_metadata_name(name: str) -> bool:
+    # Case-insensitive like git itself: on macOS and Windows '.GIT' *is* '.git'.
+    return name.lower() == ".git"
+
+
 def select_paths(
     root: Path,
     output_path: Path,
@@ -799,12 +888,26 @@ def select_paths(
     default_excludes: Sequence[str] = (),
     skipped: set[str] | None = None,
 ) -> Iterator[Path]:
-    """Yield the directories, files and symlinks to pack, parents first.
+    """Return the directories, files and symlinks to pack, parents first.
 
     Options must already be validated with :func:`normalise_selection`.
     Paths matching ``default_excludes`` are left out and, if ``skipped`` is
     given, recorded there (directories with a trailing ``/``).
+
+    This is not a generator: option errors, the git queries and (for
+    ``tracked_only``) the file list are raised or computed by the call itself,
+    so callers can call it before they open, and truncate, the output.
     """
+    if subdir is not None and not include_git and any(
+        is_git_metadata_name(part) for part in subdir.split("/")
+    ):
+        raise ValueError(f"--subdir {subdir} is git metadata; pass --include-git to pack it")
+
+    if subdir is not None and default_excludes and matches_any(subdir, default_excludes):
+        raise ValueError(
+            f"--subdir {subdir} is left out by the default Markdown excludes "
+            "(use --no-default-excludes)"
+        )
 
     def selected(rel: str) -> bool:
         if subdir is not None and not is_under(rel, subdir):
@@ -824,16 +927,14 @@ def select_paths(
         )
         if not files and (include_patterns or subdir is not None):
             raise ValueError(no_match_message(include_patterns, subdir, tracked=True))
-        yield from parent_dirs_for_tracked_files(root, files)
-        yield from files
-        return
+        return iter([*parent_dirs_for_tracked_files(root, files), *files])
 
     ignored = gitignored_paths(root) if respect_gitignore else None
     start = None
     if subdir is not None:
         parts = subdir.split("/")
         if ignored and any(
-            "/".join(parts[: i + 1]) in ignored for i in range(len(parts))
+            ignore_key("/".join(parts[: i + 1])) in ignored for i in range(len(parts))
         ):
             raise ValueError(
                 f"--subdir {subdir} is ignored by .gitignore (use --no-gitignore)"
@@ -853,9 +954,39 @@ def select_paths(
         walked = (
             path
             for path in walked
-            if matches_any(safe_relative_path(root, path), include_patterns)
+            if matches_any(path.relative_to(root).as_posix(), include_patterns)
         )
-    yield from with_parent_dirs(root, walked)
+    return with_parent_dirs(root, walked)
+
+
+def remove_failed_output(output_path: Path) -> None:
+    """Remove a partially written output after a failure.
+
+    Only a regular file is removed: never a device such as /dev/null, a FIFO
+    or a symlink. Errors here are swallowed so they cannot mask the original
+    failure.
+    """
+    try:
+        if stat.S_ISREG(output_path.lstat().st_mode):
+            output_path.unlink()
+    except OSError:
+        pass
+
+
+def spool_dir_for(output_path: Path) -> Path | None:
+    """Where to spool chunk records: next to a regular-file output if that
+    directory is writable (same filesystem, not a RAM-backed /tmp), otherwise
+    the system temp directory (e.g. for /dev/null or a read-only directory).
+    """
+    try:
+        if not stat.S_ISREG(output_path.stat().st_mode):
+            return None
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return None
+    parent = output_path.parent
+    return parent if os.access(parent, os.W_OK | os.X_OK) else None
 
 
 def build_archive(
@@ -923,23 +1054,34 @@ def build_archive(
     chunk_count = 0
     byte_count = 0
 
-    # Open first: if opening fails (e.g. an existing read-only file), there is
+    # Validate the selection before touching the output, so a rejected
+    # command never truncates or removes an existing file.
+    paths = select_paths(
+        root,
+        output_path,
+        tracked_only=tracked_only,
+        include_git=include_git,
+        exclude_patterns=exclude_patterns,
+        respect_gitignore=respect_gitignore,
+        include_patterns=include_patterns,
+        subdir=subdir,
+    )
+
+    # Find the first selected path before opening, so "--include matched
+    # nothing" is also reported without truncating an existing file.
+    first = next(paths, None)
+    if first is None and include_patterns:
+        raise ValueError(no_match_message(include_patterns, subdir, tracked=False))
+    if first is not None:
+        paths = itertools.chain([first], paths)
+    spool_dir = spool_dir_for(output_path)
+
+    # Open next: if opening fails (e.g. an existing read-only file), there is
     # nothing of ours to clean up and the existing file must be left alone.
     handle = open_archive_for_write(output_path, compression=compression)
     try:
         with handle:
             emit_json_line(handle, header)
-
-            paths = select_paths(
-                root,
-                output_path,
-                tracked_only=tracked_only,
-                include_git=include_git,
-                exclude_patterns=exclude_patterns,
-                respect_gitignore=respect_gitignore,
-                include_patterns=include_patterns,
-                subdir=subdir,
-            )
 
             for path in paths:
                 if path.is_dir() and not path.is_symlink():
@@ -968,15 +1110,12 @@ def build_archive(
                         chunk_size,
                         text_encoding,
                         max_inline_text_bytes,
-                        spool_dir=output_path.parent,
+                        spool_dir=spool_dir,
                     )
                     chunk_count += chunks
                     byte_count += size
                     file_count += 1
                 entry_count += 1
-
-            if include_patterns and entry_count == 0:
-                raise ValueError(no_match_message(include_patterns, subdir, tracked=False))
 
             emit_json_line(
                 handle,
@@ -991,7 +1130,7 @@ def build_archive(
                 },
             )
     except BaseException:
-        output_path.unlink(missing_ok=True)
+        remove_failed_output(output_path)
         raise
 
     return entry_count, file_count

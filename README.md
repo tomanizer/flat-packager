@@ -3,9 +3,10 @@
 Flat Packager turns a repository into one flat text archive, then rebuilds the
 original folder structure from that archive.
 
-The default archive format is newline-delimited JSON with chunked base64 file
-payloads. Text files, binary files, empty directories, and symlinks survive the
-round trip. Restores validate archive paths, duplicate entries, symlink
+The default archive format is newline-delimited JSON. Text files up to 4 MiB
+are stored inline as readable UTF-8, and other files as chunked base64. Text
+files, binary files, empty directories, and symlinks survive the round trip
+byte for byte. Restores validate archive paths, duplicate entries, symlink
 ancestry, chunk ordering, and recorded SHA-256 hashes before writing file
 contents.
 
@@ -71,9 +72,11 @@ flat-pack owner/repo repo.flat.txt --no-shallow
 ```
 
 By default, `flat-pack` packs every file and directory under the source except
-`.git`. When the source is a git working tree, it also skips everything git
-ignores (`.gitignore`, `.git/info/exclude` and your global excludes), the same
-files `git status` hides. Tracked files are always included, even if they match
+git metadata: any `.git` directory, and the `.git` pointer files of submodules
+and worktrees (`--include-git` keeps them). When the source is a git working
+tree, it also skips everything git ignores (`.gitignore`, `.git/info/exclude`
+and your global excludes, plus the ignore rules of checked-out submodules), the
+same files `git status` hides. Tracked files are always included, even if they match
 an ignore rule. This only applies when the source is the top level of a
 repository, or a directory with files tracked in it. A plain directory that
 happens to sit inside another repository, such as a home-directory dotfiles

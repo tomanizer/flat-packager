@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import os
 import shutil
 import subprocess
 import sys
@@ -205,6 +206,48 @@ class MarkdownCliTests(MarkdownTestCase):
             self.assertIn("Markdown export", result.stderr, command)
             self.assertNotIn("Traceback", result.stderr, command)
 
+
+
+class MarkdownSelectionTests(MarkdownTestCase):
+    @unittest.skipIf(sys.platform == "darwin" or os.name == "nt", "filesystem requires UTF-8 names")
+    def test_unselected_non_utf8_default_excluded_dir_does_not_break_output(self) -> None:
+        (self.source / "keep.py").write_text("keep = 1\n", encoding="utf-8")
+        try:
+            bad = os.fsencode(self.source) + b"/caf\xe9"
+            os.makedirs(bad + b"/node_modules/dep")
+            with open(bad + b"/node_modules/dep/index.js", "wb") as handle:
+                handle.write(b"x")
+        except OSError as exc:
+            self.skipTest(f"cannot create non-UTF-8 filename: {exc}")
+        text = render(self.source, self.output, include_patterns=["*.py"])
+        self.assertIn("keep.py", text)
+
+    def test_rejected_subdir_leaves_existing_output_alone(self) -> None:
+        (self.source / ".git").mkdir()
+        (self.source / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+        self.output.write_text("previous export\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "--include-git"):
+            render(self.source, self.output, subdir=".git")
+        self.assertEqual(self.output.read_text(encoding="utf-8"), "previous export\n")
+
+    def test_refused_export_leaves_existing_output_alone(self) -> None:
+        (self.source / ".env").write_text("TOKEN=x\n", encoding="utf-8")
+        (self.source / "a.py").write_text("a = 1\n", encoding="utf-8")
+        self.output.write_text("previous export\n", encoding="utf-8")
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "refusing to pack"):
+                render(self.source, self.output, fail_on_secrets=True)
+            with self.assertRaisesRegex(ValueError, "matched nothing"):
+                render(self.source, self.output, include_patterns=["zz*"])
+        self.assertEqual(self.output.read_text(encoding="utf-8"), "previous export\n")
+
+    def test_subdir_inside_default_excluded_dir_is_an_error(self) -> None:
+        (self.source / "build" / "x").mkdir(parents=True)
+        (self.source / "build" / "x" / "a.py").write_text("a\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "--no-default-excludes"):
+            render(self.source, self.output, subdir="build/x")
+        text = render(self.source, self.output, subdir="build/x", default_excludes=False)
+        self.assertIn("build/x/a.py", text)
 
 if __name__ == "__main__":
     unittest.main()
