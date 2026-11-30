@@ -3,9 +3,11 @@ from __future__ import annotations
 import io
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -926,6 +928,57 @@ class NestedGitMetadataTests(PackTestCase):
         with self.assertRaisesRegex(ValueError, "matched nothing"):
             pack(self.source, self.archive, tracked_only=True, include_patterns=["*.nope"])
         self.assertEqual(self.archive.read_text(), "previous archive\n")
+
+
+class FailedOutputTests(PackTestCase):
+    def test_failed_pack_never_removes_a_device_or_hides_the_error(self) -> None:
+        if not os.path.exists(os.devnull) or os.name == "nt":
+            self.skipTest("needs /dev/null")
+        (self.source / ".env").write_text("TOKEN=x\n")
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "refusing to pack likely secret"):
+                pack(self.source, Path(os.devnull), fail_on_secrets=True)
+        self.assertTrue(stat.S_ISCHR(os.stat(os.devnull).st_mode))
+
+    def test_include_matching_nothing_leaves_existing_output_alone(self) -> None:
+        (self.source / "a.txt").write_text("a\n")
+        self.archive.write_text("previous archive\n")
+        with self.assertRaisesRegex(ValueError, "matched nothing"):
+            pack(self.source, self.archive, include_patterns=["nomatch*"])
+        self.assertEqual(self.archive.read_text(), "previous archive\n")
+
+    def test_chunked_pack_to_dev_null_spools_to_temp_dir(self) -> None:
+        if not os.path.exists(os.devnull) or os.name == "nt":
+            self.skipTest("needs /dev/null")
+        (self.source / "big.bin").write_bytes(os.urandom(5 * 1024 * 1024))
+        pack(self.source, Path(os.devnull))
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                     "needs an unprivileged POSIX user")
+    def test_chunked_pack_into_read_only_directory_with_writable_output(self) -> None:
+        (self.source / "big.bin").write_bytes(os.urandom(5 * 1024 * 1024))
+        ro = self.work_dir / "ro"
+        ro.mkdir()
+        output = ro / "out.jsonl"
+        output.write_text("old\n")
+        ro.chmod(0o555)
+        self.addCleanup(ro.chmod, 0o755)
+        pack(self.source, output)
+        self.assertIn("big.bin", archive_paths(output))
+
+    @unittest.skipUnless(sys.platform == "darwin", "git precomposes Unicode names on macOS")
+    def test_ignored_decomposed_unicode_names_are_skipped(self) -> None:
+        self.init_git_repo()
+        (self.source / ".gitignore").write_text("*.log\n")
+        nfd = unicodedata.normalize("NFD", "caf\u00e9.log")
+        with open(os.path.join(os.fsencode(self.source), nfd.encode("utf-8")), "wb") as handle:
+            handle.write(b"x")
+        (self.source / "plain.log").write_text("x\n")
+        (self.source / "keep.txt").write_text("k\n")
+        pack(self.source, self.archive, respect_gitignore=True)
+        paths = archive_paths(self.archive)
+        self.assertIn("keep.txt", paths)
+        self.assertEqual([p for p in paths if p.endswith(".log")], [])
 
 class OutputHandlingTests(PackTestCase):
     def test_chunk_spool_lives_next_to_the_output(self) -> None:

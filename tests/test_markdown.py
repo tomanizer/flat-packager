@@ -230,5 +230,24 @@ class MarkdownSelectionTests(MarkdownTestCase):
             render(self.source, self.output, subdir=".git")
         self.assertEqual(self.output.read_text(encoding="utf-8"), "previous export\n")
 
+    def test_refused_export_leaves_existing_output_alone(self) -> None:
+        (self.source / ".env").write_text("TOKEN=x\n", encoding="utf-8")
+        (self.source / "a.py").write_text("a = 1\n", encoding="utf-8")
+        self.output.write_text("previous export\n", encoding="utf-8")
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "refusing to pack"):
+                render(self.source, self.output, fail_on_secrets=True)
+            with self.assertRaisesRegex(ValueError, "matched nothing"):
+                render(self.source, self.output, include_patterns=["zz*"])
+        self.assertEqual(self.output.read_text(encoding="utf-8"), "previous export\n")
+
+    def test_subdir_inside_default_excluded_dir_is_an_error(self) -> None:
+        (self.source / "build" / "x").mkdir(parents=True)
+        (self.source / "build" / "x" / "a.py").write_text("a\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "--no-default-excludes"):
+            render(self.source, self.output, subdir="build/x")
+        text = render(self.source, self.output, subdir="build/x", default_excludes=False)
+        self.assertIn("build/x/a.py", text)
+
 if __name__ == "__main__":
     unittest.main()

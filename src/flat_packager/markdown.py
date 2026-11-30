@@ -26,6 +26,7 @@ from .pack import (
     normalise_selection,
     open_source_file,
     read_up_to,
+    remove_failed_output,
     safe_relative_path,
     select_paths,
     validate_regular_file,
@@ -318,30 +319,32 @@ def build_markdown(
         default_excludes=DEFAULT_MARKDOWN_EXCLUDES if default_excludes else (),
         skipped=skipped,
     )
+    # Collect everything (including --fail-on-secrets and no-match errors)
+    # before opening, so a refused export leaves an existing file untouched.
+    for path in paths:
+        rel = safe_relative_path(root, path)
+        if path.is_symlink():
+            entries.append(Entry(rel, "symlink", path, os.readlink(path)))
+        elif path.is_dir():
+            entries.append(Entry(rel, "dir", path))
+        else:
+            if looks_like_secret(rel):
+                if fail_on_secrets:
+                    raise ValueError(
+                        f"refusing to pack likely secret file: {rel} "
+                        "(exclude it with --exclude, or drop --fail-on-secrets)"
+                    )
+                warn(f"packing likely secret file: {rel}")
+            entries.append(Entry(rel, "file", path))
+
+    if include_patterns and not entries:
+        raise ValueError(f"--include patterns matched nothing: {include_patterns}")
+
     # Open next: if opening fails (e.g. an existing read-only file), there is
     # nothing of ours to clean up and the existing file must be left alone.
     handle = open_archive_for_write(output_path, compression=compression)
     try:
         with handle:
-            for path in paths:
-                rel = safe_relative_path(root, path)
-                if path.is_symlink():
-                    entries.append(Entry(rel, "symlink", path, os.readlink(path)))
-                elif path.is_dir():
-                    entries.append(Entry(rel, "dir", path))
-                else:
-                    if looks_like_secret(rel):
-                        if fail_on_secrets:
-                            raise ValueError(
-                                f"refusing to pack likely secret file: {rel} "
-                                "(exclude it with --exclude, or drop --fail-on-secrets)"
-                            )
-                        warn(f"packing likely secret file: {rel}")
-                    entries.append(Entry(rel, "file", path))
-
-            if include_patterns and not entries:
-                raise ValueError(f"--include patterns matched nothing: {include_patterns}")
-
             files = [entry for entry in entries if entry.kind == "file"]
             handle.write(f"{MARKDOWN_MARKER}: one-way, cannot be restored with flat-unpack -->\n")
             handle.write(f"# {root.name}\n\n")
@@ -382,7 +385,7 @@ def build_markdown(
                     "\n".join(f"- {code_span(rel)}" for rel in sorted(skipped)) + "\n"
                 )
     except BaseException:
-        output_path.unlink(missing_ok=True)
+        remove_failed_output(output_path)
         raise
 
     return len(entries), len(files)

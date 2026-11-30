@@ -6,12 +6,14 @@ import argparse
 import base64
 import errno
 import hashlib
+import itertools
 import os
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from collections.abc import Iterable, Iterator, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -442,10 +444,22 @@ def git_ls_files(worktree: Path, *args: str) -> list[str]:
     ]
 
 
+def ignore_key(rel: str) -> str:
+    """Normalise a path for comparison with git's ignored-paths output.
+
+    On macOS git defaults to core.precomposeunicode and prints names in NFC,
+    while os.walk returns names as stored on disk, which may be NFD.
+    """
+    if sys.platform == "darwin":
+        return unicodedata.normalize("NFC", rel)
+    return rel
+
+
 def ignored_here(worktree: Path) -> set[str]:
-    """Paths (relative to ``worktree``) that git ignores in this repository."""
+    """Paths (relative to ``worktree``) that git ignores in this repository,
+    as :func:`ignore_key` keys."""
     return {
-        path.rstrip("/")
+        ignore_key(path.rstrip("/"))
         for path in git_ls_files(
             worktree, "--others", "--ignored", "--exclude-standard", "--directory"
         )
@@ -495,7 +509,7 @@ def submodule_ignores(worktree: Path) -> set[str]:
         except ValueError as exc:
             warn(f"not applying .gitignore rules inside submodule {rel}: {exc}")
             continue
-        found.update(f"{rel}/{path}" for path in nested)
+        found.update(ignore_key(f"{rel}/{path}") for path in nested)
     return found
 
 
@@ -576,7 +590,7 @@ def walked_paths(
                 continue
             if is_excluded(rel, exclude_patterns):
                 continue
-            if ignored and rel in ignored:
+            if ignored and ignore_key(rel) in ignored:
                 continue
             if record_skipped(rel, default_excludes, skipped, is_dir=True):
                 continue
@@ -599,7 +613,7 @@ def walked_paths(
                 continue
             if is_excluded(rel, exclude_patterns):
                 continue
-            if ignored and rel in ignored:
+            if ignored and ignore_key(rel) in ignored:
                 continue
             if record_skipped(rel, default_excludes, skipped):
                 continue
@@ -889,6 +903,12 @@ def select_paths(
     ):
         raise ValueError(f"--subdir {subdir} is git metadata; pass --include-git to pack it")
 
+    if subdir is not None and default_excludes and matches_any(subdir, default_excludes):
+        raise ValueError(
+            f"--subdir {subdir} is left out by the default Markdown excludes "
+            "(use --no-default-excludes)"
+        )
+
     def selected(rel: str) -> bool:
         if subdir is not None and not is_under(rel, subdir):
             return False
@@ -914,7 +934,7 @@ def select_paths(
     if subdir is not None:
         parts = subdir.split("/")
         if ignored and any(
-            "/".join(parts[: i + 1]) in ignored for i in range(len(parts))
+            ignore_key("/".join(parts[: i + 1])) in ignored for i in range(len(parts))
         ):
             raise ValueError(
                 f"--subdir {subdir} is ignored by .gitignore (use --no-gitignore)"
@@ -937,6 +957,36 @@ def select_paths(
             if matches_any(path.relative_to(root).as_posix(), include_patterns)
         )
     return with_parent_dirs(root, walked)
+
+
+def remove_failed_output(output_path: Path) -> None:
+    """Remove a partially written output after a failure.
+
+    Only a regular file is removed: never a device such as /dev/null, a FIFO
+    or a symlink. Errors here are swallowed so they cannot mask the original
+    failure.
+    """
+    try:
+        if stat.S_ISREG(output_path.lstat().st_mode):
+            output_path.unlink()
+    except OSError:
+        pass
+
+
+def spool_dir_for(output_path: Path) -> Path | None:
+    """Where to spool chunk records: next to a regular-file output if that
+    directory is writable (same filesystem, not a RAM-backed /tmp), otherwise
+    the system temp directory (e.g. for /dev/null or a read-only directory).
+    """
+    try:
+        if not stat.S_ISREG(output_path.stat().st_mode):
+            return None
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return None
+    parent = output_path.parent
+    return parent if os.access(parent, os.W_OK | os.X_OK) else None
 
 
 def build_archive(
@@ -1017,6 +1067,15 @@ def build_archive(
         subdir=subdir,
     )
 
+    # Find the first selected path before opening, so "--include matched
+    # nothing" is also reported without truncating an existing file.
+    first = next(paths, None)
+    if first is None and include_patterns:
+        raise ValueError(no_match_message(include_patterns, subdir, tracked=False))
+    if first is not None:
+        paths = itertools.chain([first], paths)
+    spool_dir = spool_dir_for(output_path)
+
     # Open next: if opening fails (e.g. an existing read-only file), there is
     # nothing of ours to clean up and the existing file must be left alone.
     handle = open_archive_for_write(output_path, compression=compression)
@@ -1051,15 +1110,12 @@ def build_archive(
                         chunk_size,
                         text_encoding,
                         max_inline_text_bytes,
-                        spool_dir=output_path.parent,
+                        spool_dir=spool_dir,
                     )
                     chunk_count += chunks
                     byte_count += size
                     file_count += 1
                 entry_count += 1
-
-            if include_patterns and entry_count == 0:
-                raise ValueError(no_match_message(include_patterns, subdir, tracked=False))
 
             emit_json_line(
                 handle,
@@ -1074,7 +1130,7 @@ def build_archive(
                 },
             )
     except BaseException:
-        output_path.unlink(missing_ok=True)
+        remove_failed_output(output_path)
         raise
 
     return entry_count, file_count

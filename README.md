@@ -3,9 +3,10 @@
 Flat Packager turns a repository into one flat text archive, then rebuilds the
 original folder structure from that archive.
 
-The default archive format is newline-delimited JSON with chunked base64 file
-payloads. Text files, binary files, empty directories, and symlinks survive the
-round trip. Restores validate archive paths, duplicate entries, symlink
+The default archive format is newline-delimited JSON. Text files up to 4 MiB
+are stored inline as readable UTF-8, and other files as chunked base64. Text
+files, binary files, empty directories, and symlinks survive the round trip
+byte for byte. Restores validate archive paths, duplicate entries, symlink
 ancestry, chunk ordering, and recorded SHA-256 hashes before writing file
 contents.
 
