@@ -149,9 +149,11 @@ flat-pack /path/to/repo repo.flat.txt --text-encoding base64
 
 ## Format and Compression
 
-New archives use format version 2 by default. Version 2 stores each regular
-file as metadata plus one or more base64 chunk records, which keeps memory usage
-bounded while packing and restoring large files. Each source file is read
+New archives use format version 2 by default. Version 2 stores binary and
+large files as metadata plus base64 chunk records. Small text files may be
+stored inline as UTF-8. This keeps memory use bounded while packing and
+restoring large files. The full format is specified in
+[docs/FORMAT.md](docs/FORMAT.md). Each source file is read
 once. If a file changes while it is being packed, `flat-pack` stops with a
 clear error instead of writing an inconsistent archive.
 
@@ -242,6 +244,9 @@ As a second layer, restores create directories one component at a time without
 following symlinks and create files exclusively (`O_EXCL`/`O_NOFOLLOW`). Writes
 therefore cannot be routed outside the output directory, including through
 names that collide on case-insensitive filesystems such as default macOS.
+
+[docs/FORMAT.md](docs/FORMAT.md#7-validation-performed-on-restore) lists
+every validation rule.
 
 Setuid, setgid, and sticky mode bits are stripped on restore. Pass
 `--preserve-special-bits` to keep them for archives you trust.
