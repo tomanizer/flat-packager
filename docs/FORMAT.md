@@ -6,6 +6,11 @@ covers format versions **1** (inline) and **2** (chunked, the default).
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
+`flat-pack --output-format markdown` writes a one-way Markdown export, which is
+not an archive and is not covered here. Its first line starts with
+`<!-- flat-pack markdown export`, and readers reject such files with a clear
+error.
+
 ## 1. Container
 
 - An archive is a sequence of **JSON Lines**: UTF-8 text, one JSON object per

@@ -14,7 +14,7 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, Iterator, TextIO
+from typing import Iterable, Iterator, Sequence, TextIO
 from urllib.parse import urlsplit
 
 from .archive import (
@@ -134,6 +134,26 @@ def parse_args() -> argparse.Namespace:
         "--no-shallow",
         action="store_true",
         help="Do a full clone instead of the default depth-1 clone for remote repositories.",
+    )
+    parser.add_argument(
+        "--output-format",
+        choices=("jsonl", "markdown"),
+        default="jsonl",
+        help=(
+            "'jsonl' (default) writes a restorable archive. 'markdown' writes a "
+            "one-way, human/LLM-readable export (file tree plus fenced file "
+            "bodies; binaries summarised) that flat-unpack cannot restore. "
+            "--format-version, --chunk-size and --text-encoding do not apply to it."
+        ),
+    )
+    parser.add_argument(
+        "--no-default-excludes",
+        dest="default_excludes",
+        action="store_false",
+        help=(
+            "Markdown output only: include lockfiles, dependency and build "
+            "directories, and minified files, which are skipped by default."
+        ),
     )
     parser.add_argument(
         "--format-version",
@@ -274,10 +294,32 @@ def is_output_file(path: Path, output_path: Path) -> bool:
         return False
 
 
+def record_skipped(
+    rel: str,
+    patterns: Sequence[str],
+    skipped: set[str] | None,
+    is_dir: bool = False,
+) -> bool:
+    """If a default-exclude pattern matches ``rel``, note the top-most match."""
+    if not patterns or not matches_any(rel, patterns):
+        return False
+    if skipped is not None:
+        parts = rel.split("/")
+        for index in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:index])
+            if matches_any(prefix, patterns):
+                is_leaf = index == len(parts)
+                skipped.add(prefix + ("/" if is_dir or not is_leaf else ""))
+                break
+    return True
+
+
 def tracked_paths(
     root: Path,
     exclude_patterns: list[str],
     output_path: Path | None = None,
+    default_excludes: Sequence[str] = (),
+    skipped: set[str] | None = None,
 ) -> Iterator[Path]:
     try:
         result = subprocess.run(
@@ -297,6 +339,8 @@ def tracked_paths(
             continue
         rel = raw.decode("utf-8", errors="surrogateescape")
         if is_excluded(rel, exclude_patterns):
+            continue
+        if record_skipped(rel, default_excludes, skipped):
             continue
         path = root / rel
         if not os.path.lexists(path):
@@ -447,6 +491,8 @@ def walked_paths(
     exclude_patterns: list[str],
     ignored: set[str] | None = None,
     start: Path | None = None,
+    default_excludes: Sequence[str] = (),
+    skipped: set[str] | None = None,
 ) -> Iterator[Path]:
     for current_root, dir_names, file_names in os.walk(start or root, topdown=True):
         current = Path(current_root)
@@ -462,6 +508,8 @@ def walked_paths(
             if is_excluded(rel, exclude_patterns):
                 continue
             if ignored and rel in ignored:
+                continue
+            if record_skipped(rel, default_excludes, skipped, is_dir=True):
                 continue
             if path.is_symlink():
                 symlink_dirs.append(path)
@@ -480,6 +528,8 @@ def walked_paths(
             if is_excluded(rel, exclude_patterns):
                 continue
             if ignored and rel in ignored:
+                continue
+            if record_skipped(rel, default_excludes, skipped):
                 continue
             if is_output_file(path, output_path):
                 continue
@@ -708,6 +758,95 @@ def no_match_message(include_patterns: list[str], subdir: str | None, tracked: b
     return f"no {scope} under --subdir {subdir}"
 
 
+def normalise_selection(
+    root: Path,
+    exclude_patterns: list[str],
+    include_patterns: list[str] | None,
+    subdir: str | None,
+) -> tuple[list[str], str | None]:
+    """Validate the path-selection options shared by every output format."""
+    validate_patterns(exclude_patterns)
+    includes = list(include_patterns or [])
+    validate_patterns(includes)
+    if subdir is not None:
+        subdir = resolve_subdir(root, subdir)
+        if is_excluded(subdir, exclude_patterns):
+            raise ValueError(f"--subdir {subdir} is excluded by --exclude")
+    return includes, subdir
+
+
+def select_paths(
+    root: Path,
+    output_path: Path,
+    *,
+    tracked_only: bool,
+    include_git: bool,
+    exclude_patterns: list[str],
+    respect_gitignore: bool,
+    include_patterns: list[str],
+    subdir: str | None,
+    default_excludes: Sequence[str] = (),
+    skipped: set[str] | None = None,
+) -> Iterator[Path]:
+    """Yield the directories, files and symlinks to pack, parents first.
+
+    Options must already be validated with :func:`normalise_selection`.
+    Paths matching ``default_excludes`` are left out and, if ``skipped`` is
+    given, recorded there (directories with a trailing ``/``).
+    """
+
+    def selected(rel: str) -> bool:
+        if subdir is not None and not is_under(rel, subdir):
+            return False
+        return not include_patterns or matches_any(rel, include_patterns)
+
+    if tracked_only:
+        files = sorted(
+            (
+                path
+                for path in tracked_paths(
+                    root, exclude_patterns, output_path.resolve(), default_excludes, skipped
+                )
+                if selected(path.relative_to(root).as_posix())
+            ),
+            key=lambda p: p.as_posix(),
+        )
+        if not files and (include_patterns or subdir is not None):
+            raise ValueError(no_match_message(include_patterns, subdir, tracked=True))
+        yield from parent_dirs_for_tracked_files(root, files)
+        yield from files
+        return
+
+    ignored = gitignored_paths(root) if respect_gitignore else None
+    start = None
+    if subdir is not None:
+        parts = subdir.split("/")
+        if ignored and any(
+            "/".join(parts[: i + 1]) in ignored for i in range(len(parts))
+        ):
+            raise ValueError(
+                f"--subdir {subdir} is ignored by .gitignore (use --no-gitignore)"
+            )
+        start = root.joinpath(*parts)
+    walked = walked_paths(
+        root,
+        output_path.resolve(),
+        include_git,
+        exclude_patterns,
+        ignored,
+        start,
+        default_excludes,
+        skipped,
+    )
+    if include_patterns:
+        walked = (
+            path
+            for path in walked
+            if matches_any(safe_relative_path(root, path), include_patterns)
+        )
+    yield from with_parent_dirs(root, walked)
+
+
 def build_archive(
     root: Path,
     output_path: Path,
@@ -744,13 +883,9 @@ def build_archive(
         raise ValueError("max_inline_text_bytes must not be negative")
     if text_encoding not in TEXT_ENCODING_CHOICES:
         raise ValueError(f"unsupported text encoding mode: {text_encoding}")
-    validate_patterns(exclude_patterns)
-    include_patterns = list(include_patterns or [])
-    validate_patterns(include_patterns)
-    if subdir is not None:
-        subdir = resolve_subdir(root, subdir)
-        if is_excluded(subdir, exclude_patterns):
-            raise ValueError(f"--subdir {subdir} is excluded by --exclude")
+    include_patterns, subdir = normalise_selection(
+        root, exclude_patterns, include_patterns, subdir
+    )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -770,11 +905,6 @@ def build_archive(
     if subdir is not None:
         header["subdir"] = subdir
 
-    def selected(rel: str) -> bool:
-        if subdir is not None and not is_under(rel, subdir):
-            return False
-        return not include_patterns or matches_any(rel, include_patterns)
-
     entry_count = 0
     file_count = 0
     dir_count = 0
@@ -786,44 +916,16 @@ def build_archive(
         with open_archive_for_write(output_path, compression=compression) as handle:
             emit_json_line(handle, header)
 
-            if tracked_only:
-                files = sorted(
-                    (
-                        path
-                        for path in tracked_paths(root, exclude_patterns, output_path.resolve())
-                        if selected(path.relative_to(root).as_posix())
-                    ),
-                    key=lambda p: p.as_posix(),
-                )
-                if not files and (include_patterns or subdir is not None):
-                    raise ValueError(no_match_message(include_patterns, subdir, tracked=True))
-                for directory in parent_dirs_for_tracked_files(root, files):
-                    emit_json_line(handle, dir_record(root, directory))
-                    entry_count += 1
-                    dir_count += 1
-                paths: Iterable[Path] = files
-            else:
-                ignored = gitignored_paths(root) if respect_gitignore else None
-                start = None
-                if subdir is not None:
-                    parts = subdir.split("/")
-                    if ignored and any(
-                        "/".join(parts[: i + 1]) in ignored for i in range(len(parts))
-                    ):
-                        raise ValueError(
-                            f"--subdir {subdir} is ignored by .gitignore (use --no-gitignore)"
-                        )
-                    start = root.joinpath(*parts)
-                walked = walked_paths(
-                    root, output_path.resolve(), include_git, exclude_patterns, ignored, start
-                )
-                if include_patterns:
-                    walked = (
-                        path
-                        for path in walked
-                        if matches_any(safe_relative_path(root, path), include_patterns)
-                    )
-                paths = with_parent_dirs(root, walked)
+            paths = select_paths(
+                root,
+                output_path,
+                tracked_only=tracked_only,
+                include_git=include_git,
+                exclude_patterns=exclude_patterns,
+                respect_gitignore=respect_gitignore,
+                include_patterns=include_patterns,
+                subdir=subdir,
+            )
 
             for path in paths:
                 if path.is_dir() and not path.is_symlink():
@@ -894,6 +996,26 @@ def main() -> int:
             raise SystemExit(f"source is not a directory: {root}")
 
         output_path = Path(args.output).expanduser().resolve()
+        if args.output_format == "markdown":
+            from .markdown import build_markdown
+
+            entries, files = build_markdown(
+                root=root,
+                output_path=output_path,
+                source_label=args.source,
+                tracked_only=args.tracked_only,
+                include_git=args.include_git,
+                exclude_patterns=args.exclude,
+                max_file_bytes=args.max_file_bytes,
+                compression=args.compress,
+                respect_gitignore=args.respect_gitignore,
+                fail_on_secrets=args.fail_on_secrets,
+                include_patterns=args.include,
+                subdir=args.subdir,
+                default_excludes=args.default_excludes,
+            )
+            print(f"wrote {output_path} (markdown, {entries} entries, {files} files)")
+            return 0
         entries, files = build_archive(
             root=root,
             output_path=output_path,

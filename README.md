@@ -138,6 +138,45 @@ symlink.
 Paths must be valid UTF-8. Packing fails with a clear error on other file
 names, so rename or exclude them.
 
+## Markdown Output for Reading and LLM Context
+
+`--output-format markdown` writes a one-way Markdown document instead of a
+restorable archive. It is meant for reading the code, or for pasting it into
+an LLM as context:
+
+```bash
+flat-pack /path/to/repo repo.md --output-format markdown
+flat-pack owner/repo repo.md --output-format markdown --subdir src --include "*.py"
+```
+
+The document contains:
+
+- a short header with the source, commit, date and file count;
+- a file tree, with symlinks shown as `name -> target`;
+- every readable UTF-8 text file up to 4 MiB as a heading followed by a fenced
+  code block. The block has a language hint, and its fence is longer than any
+  backtick run in the file;
+- one line per binary or larger file with its size and SHA-256, but not its
+  contents;
+- a list of paths skipped by the default excludes.
+
+By default, Markdown output skips noise that rarely helps a reader:
+
+- lockfiles, such as `package-lock.json`, `yarn.lock`, `poetry.lock`,
+  `uv.lock`, `Cargo.lock` and `go.sum`;
+- dependency and build directories: `node_modules`, `vendor`, `.venv`,
+  `dist`, `build` and caches;
+- minified files and source maps: `*.min.js`, `*.min.css` and `*.map`.
+
+Use `--no-default-excludes` to include them. These defaults never apply to the
+JSONL archive. `.gitignore`, `--exclude`, `--include`, `--subdir`,
+`--tracked-only` and the secret-file warnings work the same way in both
+formats.
+
+`--format-version`, `--chunk-size` and `--text-encoding` only affect JSONL
+archives. Markdown exports cannot be restored. `flat-unpack`, `flat-inspect` and
+`flat-verify` reject them with a clear error.
+
 ## Text Encoding
 
 By default (`--text-encoding auto`), known text files such as `.py`, `.md`,
