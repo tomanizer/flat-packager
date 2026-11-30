@@ -49,9 +49,12 @@ def open_archive_for_read(path: Path) -> TextIO:
     return path.open("r", encoding="utf-8")
 
 
+def encode_json_line(payload: dict[str, object]) -> str:
+    return json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n"
+
+
 def emit_json_line(handle: TextIO, payload: dict[str, object]) -> None:
-    handle.write(json.dumps(payload, sort_keys=True, separators=(",", ":")))
-    handle.write("\n")
+    handle.write(encode_json_line(payload))
 
 
 def read_json_lines(archive_path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
