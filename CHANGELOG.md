@@ -6,6 +6,11 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
+- **`flat-pack` now defaults to `--text-encoding auto`**, so known text files
+  are stored as readable UTF-8 instead of base64. Archives still restore byte
+  for byte. These archives need `flat-unpack` 0.4.1 or newer. Pass
+  `--text-encoding base64` for archives that older versions can restore. The
+  `build_archive()` API keeps `text_encoding="base64"` as its default.
 - **`flat-pack` now respects `.gitignore` by default** when the source is a git
   working tree, skipping the files `git status` hides (tracked files are always
   included). Use `--no-gitignore` for the previous pack-everything behaviour.

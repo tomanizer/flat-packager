@@ -106,7 +106,7 @@ Useful options:
 flat-pack /path/to/repo repo.flat.txt --exclude node_modules
 flat-pack /path/to/repo repo.flat.txt --max-file-bytes 10485760
 flat-pack /path/to/repo repo.flat.txt --include-git
-flat-pack /path/to/repo repo.flat.txt --text-encoding auto
+flat-pack /path/to/repo repo.flat.txt --text-encoding base64
 ```
 
 `--exclude` patterns use gitignore-style matching against repo-relative paths:
@@ -123,13 +123,11 @@ names, so rename or exclude them.
 
 ## Text Encoding
 
-By default every file is stored as base64 (binary-safe). For human-readable
-archives, use `--text-encoding auto` to store known text files such as `.py`,
-`.md`, `.yaml`, and `.json` as plain UTF-8 JSON strings:
-
-```bash
-flat-pack /path/to/repo repo.flat.txt --text-encoding auto --compress none
-```
+By default (`--text-encoding auto`), known text files such as `.py`, `.md`,
+`.yaml` and `.json` that are valid UTF-8 are stored as plain UTF-8 JSON
+strings, so archives are readable and diffable. Everything else, including
+binaries and text files with invalid UTF-8, is stored as base64 chunks. Both
+restore byte for byte.
 
 In the archive, text files look like:
 
@@ -137,11 +135,17 @@ In the archive, text files look like:
 {"encoding":"utf8","path":"src/app.py","content":"def main():\n    ..."}
 ```
 
-Binary files still use base64 chunks. Use `--text-encoding utf8` to store any
-valid UTF-8 file as readable text. Only text files up to 4 MiB are stored
-inline. Larger files always use base64 chunks, so packing never holds a large
-file in memory. The default `--text-encoding base64` keeps
-every file base64-encoded for maximum compatibility.
+Use `--text-encoding utf8` to store any valid UTF-8 file as readable text.
+Only text files up to 4 MiB are stored inline. Larger files always use base64
+chunks, so packing never holds a large file in memory.
+
+`--text-encoding base64` encodes every file as base64. Use it when the archive
+will be restored with `flat-unpack` older than 0.4.1, which does not understand
+UTF-8 records:
+
+```bash
+flat-pack /path/to/repo repo.flat.txt --text-encoding base64
+```
 
 ## Format and Compression
 
@@ -248,9 +252,9 @@ written as text files instead.
 
 ## Limitations
 
-- With the default `--text-encoding base64`, file contents are base64 encoded,
-  so archives are larger than raw file bytes. Use `--text-encoding auto` for
-  readable source text, or gzip compression when archive size matters.
+- Binary files, and any file with `--text-encoding base64`, are base64
+  encoded, so they take about a third more space than the raw bytes. Use gzip
+  compression when archive size matters.
 - Legacy format version 1 stores each file as one JSON record and is
   memory-heavy for large files. Version 2 is chunked and is the default.
 - Remote GitHub packing depends on local `git` and whatever authentication your
