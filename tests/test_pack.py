@@ -210,6 +210,8 @@ class ExcludeMatchingTests(unittest.TestCase):
         self.assertExcluded("]x", "[]]x")
         self.assertExcluded("ax", "[!]]x")
         self.assertExcluded("[x", "[x")  # unclosed class is a literal '['
+        self.assertExcluded("[z-a", "[z-a")  # unclosed, so no range to reject
+        self.assertKept("z", "[z-a")
         self.assertExcluded("bx", "[^a]x")
 
     def test_newlines_in_names_are_matched(self) -> None:

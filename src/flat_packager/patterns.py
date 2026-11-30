@@ -60,13 +60,15 @@ def _parse_class(text: str, start: int) -> tuple[CharClass, int] | None:
     while i < len(text):
         char = text[i]
         if char == "]" and not first:
+            # Only a closed class is a class; an unclosed '[' is a literal, so
+            # ranges are validated here rather than as they are read.
+            for low, high in ranges:
+                if low > high:
+                    raise ValueError(f"empty character range {low}-{high}")
             return (negate, frozenset(chars), tuple(ranges)), i + 1
         first = False
         if i + 2 < len(text) and text[i + 1] == "-" and text[i + 2] != "]":
-            low, high = char, text[i + 2]
-            if low > high:
-                raise ValueError(f"empty character range {low}-{high}")
-            ranges.append((low, high))
+            ranges.append((char, text[i + 2]))
             i += 3
         else:
             chars.add(char)
