@@ -1,0 +1,290 @@
+from __future__ import annotations
+
+import io
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+from unittest.mock import patch
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from flat_packager.archive import read_json_lines
+from flat_packager.pack import (
+    build_archive,
+    is_excluded,
+    prepare_source,
+    repo_name_from_source,
+    safe_relative_path,
+)
+from flat_packager.unpack import restore_archive
+
+
+def git(root: Path, *args: str) -> None:
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "protocol.file.allow=always",
+            "-C",
+            str(root),
+            *args,
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def archive_paths(archive: Path) -> dict[str, str]:
+    """Map archived path -> record type (excluding header, chunks and end)."""
+    paths: dict[str, str] = {}
+    for _line, record in read_json_lines(archive):
+        if record.get("type") in {"file", "dir", "symlink"}:
+            paths[record["path"]] = record["type"]
+    return paths
+
+
+def pack(root: Path, archive: Path, **kwargs) -> tuple[int, int]:
+    options = {
+        "source_label": str(root),
+        "tracked_only": False,
+        "include_git": False,
+        "exclude_patterns": [],
+        "max_file_bytes": None,
+    }
+    options.update(kwargs)
+    return build_archive(root=root, output_path=archive, **options)
+
+
+class PackTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.work_dir = Path(tempfile.mkdtemp(prefix="flat-packager-pack-test-"))
+        self.source = self.work_dir / "source"
+        self.source.mkdir()
+        self.archive = self.work_dir / "out.flat.txt"
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.work_dir, ignore_errors=True)
+
+    def init_git_repo(self, root: Path | None = None) -> Path:
+        root = root or self.source
+        if shutil.which("git") is None:
+            self.skipTest("git not available")
+        git(root, "init", "-q")
+        return root
+
+    def restore(self) -> Path:
+        output = self.work_dir / "restored"
+        restore_archive(
+            archive_path=self.archive,
+            output_dir=output,
+            overwrite=False,
+            verify_only=False,
+            no_symlinks=False,
+        )
+        return output
+
+
+class TrackedOnlyTests(PackTestCase):
+    def test_deleted_tracked_file_is_skipped_with_warning(self) -> None:
+        self.init_git_repo()
+        (self.source / "keep.txt").write_text("keep\n", encoding="utf-8")
+        (self.source / "gone.txt").write_text("gone\n", encoding="utf-8")
+        git(self.source, "add", ".")
+        git(self.source, "commit", "-q", "-m", "init")
+        (self.source / "gone.txt").unlink()
+
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            pack(self.source, self.archive, tracked_only=True)
+
+        paths = archive_paths(self.archive)
+        self.assertIn("keep.txt", paths)
+        self.assertNotIn("gone.txt", paths)
+        self.assertIn("gone.txt", stderr.getvalue())
+        self.restore()
+
+    def test_submodule_contents_are_packed_with_tracked_only(self) -> None:
+        sub_origin = self.work_dir / "sub-origin"
+        sub_origin.mkdir()
+        self.init_git_repo(sub_origin)
+        (sub_origin / "lib.py").write_text("x = 1\n", encoding="utf-8")
+        git(sub_origin, "add", ".")
+        git(sub_origin, "commit", "-q", "-m", "sub")
+
+        self.init_git_repo()
+        (self.source / "main.py").write_text("y = 2\n", encoding="utf-8")
+        git(self.source, "submodule", "add", "-q", str(sub_origin), "vendor/sub")
+        git(self.source, "add", ".")
+        git(self.source, "commit", "-q", "-m", "init")
+
+        pack(self.source, self.archive, tracked_only=True)
+
+        paths = archive_paths(self.archive)
+        self.assertEqual(paths.get("vendor/sub/lib.py"), "file")
+        self.assertEqual(paths.get("main.py"), "file")
+        restored = self.restore()
+        self.assertEqual((restored / "vendor" / "sub" / "lib.py").read_text(), "x = 1\n")
+
+    def test_uninitialised_submodule_warns(self) -> None:
+        sub_origin = self.work_dir / "sub-origin"
+        sub_origin.mkdir()
+        self.init_git_repo(sub_origin)
+        (sub_origin / "lib.py").write_text("x = 1\n", encoding="utf-8")
+        git(sub_origin, "add", ".")
+        git(sub_origin, "commit", "-q", "-m", "sub")
+
+        self.init_git_repo()
+        git(self.source, "submodule", "add", "-q", str(sub_origin), "sub")
+        git(self.source, "commit", "-q", "-m", "init")
+        git(self.source, "submodule", "deinit", "-q", "--force", "sub")
+
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            pack(self.source, self.archive, tracked_only=True)
+
+        self.assertIn("submodule", stderr.getvalue())
+        self.assertIn("sub", stderr.getvalue())
+        self.restore()
+
+
+class ExcludeMatchingTests(unittest.TestCase):
+    def assertExcluded(self, path: str, pattern: str) -> None:
+        self.assertTrue(is_excluded(path, [pattern]), f"{pattern!r} should exclude {path!r}")
+
+    def assertKept(self, path: str, pattern: str) -> None:
+        self.assertFalse(is_excluded(path, [pattern]), f"{pattern!r} should keep {path!r}")
+
+    def test_pattern_without_slash_matches_any_component(self) -> None:
+        self.assertExcluded("node_modules", "node_modules")
+        self.assertExcluded("pkg/node_modules", "node_modules")
+        self.assertExcluded("pkg/node_modules/x/y.js", "node_modules")
+        self.assertExcluded("a/b/c.pyc", "*.pyc")
+        self.assertExcluded("c.pyc", "*.pyc")
+        self.assertKept("a/b/c.py", "*.pyc")
+        self.assertKept("my_node_modules_notes.md", "node_modules")
+
+    def test_pattern_with_slash_is_anchored_to_root(self) -> None:
+        self.assertExcluded("node_modules/x", "node_modules/*")
+        self.assertExcluded("node_modules/x/y/z.js", "node_modules/*")
+        self.assertKept("pkg/node_modules/x", "node_modules/*")
+        self.assertExcluded("src/gen", "src/gen")
+        self.assertExcluded("src/gen/a.py", "src/gen")
+        self.assertKept("lib/src/gen/a.py", "src/gen")
+        self.assertExcluded("docs/x", "/docs")
+        self.assertKept("a/docs/x", "/docs")
+
+    def test_single_star_does_not_cross_slash(self) -> None:
+        self.assertExcluded("src/a.py", "src/*.py")
+        self.assertKept("src/sub/a.py", "src/*.py")
+
+    def test_double_star(self) -> None:
+        self.assertExcluded("pkg/node_modules/x", "**/node_modules")
+        self.assertExcluded("node_modules/x", "**/node_modules")
+        self.assertExcluded("src/a/b/c.py", "src/**/*.py")
+        self.assertExcluded("src/c.py", "src/**/*.py")
+        self.assertKept("lib/c.py", "src/**/*.py")
+        self.assertExcluded("build/a/b", "build/**")
+
+    def test_trailing_slash_and_character_classes(self) -> None:
+        self.assertExcluded("a/dist/x", "dist/")
+        self.assertExcluded("file1.txt", "file[0-9].txt")
+        self.assertKept("fileA.txt", "file[0-9].txt")
+        self.assertExcluded("fileA.txt", "file[!0-9].txt")
+        self.assertExcluded("a?b", "a[?]b")
+
+    def test_walk_prunes_nested_excluded_directories(self) -> None:
+        work = Path(tempfile.mkdtemp(prefix="flat-packager-pack-test-"))
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+        root = work / "src"
+        (root / "pkg" / "node_modules" / "dep").mkdir(parents=True)
+        (root / "pkg" / "node_modules" / "dep" / "index.js").write_text("x\n")
+        (root / "pkg" / "main.js").write_text("y\n")
+        archive = work / "out.txt"
+
+        pack(root, archive, exclude_patterns=["node_modules"])
+
+        paths = archive_paths(archive)
+        self.assertIn("pkg/main.js", paths)
+        self.assertFalse(any("node_modules" in path for path in paths), paths)
+
+
+class RemoteRootNameTests(unittest.TestCase):
+    def test_repo_name_from_source(self) -> None:
+        cases = {
+            "owner/repo": "repo",
+            "https://github.com/owner/my-repo.git": "my-repo",
+            "https://github.com/owner/my-repo": "my-repo",
+            "https://github.com/owner/my-repo/": "my-repo",
+            "git@github.com:owner/thing.git": "thing",
+            "ssh://git@host/x/y.git": "y",
+            "https://host/": "repo",
+            "https://host/..": "repo",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assertEqual(repo_name_from_source(source), expected)
+
+    def test_remote_clone_directory_uses_repo_name(self) -> None:
+        with patch("flat_packager.pack.subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            clone_path, temp_dir = prepare_source("owner/widgets")
+        self.addCleanup(shutil.rmtree, temp_dir, ignore_errors=True)
+        self.assertEqual(clone_path.name, "widgets")
+        self.assertEqual(run.call_args.args[0][-1], str(Path(temp_dir) / "widgets"))
+
+
+class FilenameTests(PackTestCase):
+    def test_non_utf8_relative_path_is_rejected(self) -> None:
+        bad = self.source / "caf\udce9.txt"
+        with self.assertRaisesRegex(ValueError, "not valid UTF-8"):
+            safe_relative_path(self.source, bad)
+
+    @unittest.skipIf(sys.platform == "darwin" or os.name == "nt", "filesystem requires UTF-8 names")
+    def test_non_utf8_filename_fails_pack_cleanly(self) -> None:
+        name = os.fsencode(self.source) + b"/caf\xe9.txt"
+        try:
+            with open(name, "wb") as handle:
+                handle.write(b"x")
+        except OSError as exc:
+            self.skipTest(f"cannot create non-UTF-8 filename: {exc}")
+        with self.assertRaisesRegex(ValueError, "not valid UTF-8"):
+            pack(self.source, self.archive)
+        # The error suggests --exclude; that must actually work.
+        pack(self.source, self.archive, exclude_patterns=["caf*.txt"])
+
+
+class OutputSkipTests(PackTestCase):
+    def test_output_inside_source_is_skipped(self) -> None:
+        (self.source / "a.txt").write_text("a\n")
+        archive = self.source / "out.flat.txt"
+        pack(self.source, archive)
+        paths = archive_paths(archive)
+        self.assertIn("a.txt", paths)
+        self.assertNotIn("out.flat.txt", paths)
+
+    def test_symlink_to_output_is_kept(self) -> None:
+        (self.source / "a.txt").write_text("a\n")
+        archive = self.source / "out.flat.txt"
+        try:
+            os.symlink("out.flat.txt", self.source / "latest.txt")
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"symlinks unavailable: {exc}")
+        pack(self.source, archive)
+        paths = archive_paths(archive)
+        self.assertEqual(paths.get("latest.txt"), "symlink")
+        self.assertNotIn("out.flat.txt", paths)
+
+
+if __name__ == "__main__":
+    unittest.main()

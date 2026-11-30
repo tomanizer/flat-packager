@@ -2,6 +2,29 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Changed
+
+- `--exclude` now uses gitignore-style matching. A pattern without `/`
+  (`node_modules`, `*.pyc`) matches at any depth. A pattern with `/` is
+  anchored to the repo root. `*` no longer matches across `/` (use `**`).
+  Excluding a directory excludes everything below it.
+
+### Fixed
+
+- `--tracked-only` no longer crashes on tracked files deleted from the working
+  tree; they are skipped with a warning.
+- `--tracked-only` now includes the files of checked-out submodules instead of
+  packing them as empty directories, and warns about submodules that are not
+  checked out.
+- Remote sources now record the repository name as `root_name` (e.g. `widgets`
+  for `owner/widgets` or `.../widgets.git`) instead of always `repo`.
+- File names that are not valid UTF-8 are rejected at pack time with a clear
+  error instead of producing an archive that fails to restore.
+- A symlink inside the repo that points at the output archive is now packed
+  as a symlink instead of being silently dropped.
+
 ## [0.4.2] - 2026-11-29
 
 ### Security

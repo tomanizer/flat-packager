@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import fnmatch
 import hashlib
 import os
 import shutil
@@ -15,6 +14,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
+from urllib.parse import urlsplit
 
 from .archive import (
     ARCHIVE_KIND,
@@ -23,6 +23,7 @@ from .archive import (
     emit_json_line,
     open_archive_for_write,
 )
+from .patterns import matches_any, validate_patterns
 from .text_encoding import TEXT_ENCODING_CHOICES, should_store_as_utf8
 
 
@@ -53,7 +54,12 @@ def parse_args() -> argparse.Namespace:
         action="append",
         default=[],
         metavar="GLOB",
-        help="Exclude paths matching this glob. Can be supplied multiple times.",
+        help=(
+            "Exclude paths matching this gitignore-style glob. A pattern without '/' "
+            "matches at any depth (e.g. node_modules, *.pyc); a pattern with '/' is "
+            "anchored to the repo root; '**' matches any number of directories. "
+            "Can be supplied multiple times."
+        ),
     )
     parser.add_argument(
         "--max-file-bytes",
@@ -131,6 +137,27 @@ def normalize_source(source: str) -> str:
     return source
 
 
+def warn(message: str) -> None:
+    print(f"warning: {message}", file=sys.stderr)
+
+
+def repo_name_from_source(source: str) -> str:
+    """Derive a directory name for a remote clone from its URL or owner/repo."""
+    if "://" in source:
+        repo_path = urlsplit(source).path
+    elif ":" in source and "@" in source.split(":", 1)[0]:
+        repo_path = source.split(":", 1)[1]  # scp-like: git@host:owner/repo.git
+    else:
+        repo_path = source
+    segments = [segment for segment in repo_path.split("/") if segment]
+    name = segments[-1] if segments else ""
+    if name.endswith(".git"):
+        name = name[: -len(".git")]
+    if not name or name in {".", ".."} or "\\" in name or "\0" in name:
+        return "repo"
+    return name
+
+
 def prepare_source(
     source: str,
     branch: str | None = None,
@@ -148,7 +175,7 @@ def prepare_source(
 
     clone_url = normalize_source(source)
     temp_dir = tempfile.mkdtemp(prefix="repo-flat-clone-")
-    clone_path = Path(temp_dir) / "repo"
+    clone_path = Path(temp_dir) / repo_name_from_source(source)
     command = ["git", "clone"]
     if shallow:
         command.extend(["--depth", "1"])
@@ -169,20 +196,42 @@ def prepare_source(
 
 
 def is_excluded(path: str, patterns: Iterable[str]) -> bool:
-    return any(fnmatch.fnmatch(path, pattern) for pattern in patterns)
+    return matches_any(path, patterns)
 
 
 def safe_relative_path(root: Path, path: Path) -> str:
     rel = path.relative_to(root).as_posix()
     if rel == "." or rel.startswith("../") or rel.startswith("/"):
         raise ValueError(f"unsafe path discovered: {path}")
+    try:
+        rel.encode("utf-8")
+    except UnicodeEncodeError:
+        printable = rel.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="replace")
+        raise ValueError(
+            f"path is not valid UTF-8 and cannot be archived: {printable!r} "
+            "(rename it or exclude it with --exclude)"
+        ) from None
     return rel
 
 
-def tracked_paths(root: Path, exclude_patterns: list[str]) -> Iterator[Path]:
+def is_output_file(path: Path, output_path: Path) -> bool:
+    """True if ``path`` is the archive being written (not a symlink to it)."""
+    if path.is_symlink():
+        return False
+    try:
+        return os.path.samefile(path, output_path)
+    except OSError:
+        return False
+
+
+def tracked_paths(
+    root: Path,
+    exclude_patterns: list[str],
+    output_path: Path | None = None,
+) -> Iterator[Path]:
     try:
         result = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-z"],
+            ["git", "-C", str(root), "ls-files", "-z", "--recurse-submodules"],
             check=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -199,7 +248,20 @@ def tracked_paths(root: Path, exclude_patterns: list[str]) -> Iterator[Path]:
         rel = raw.decode("utf-8", errors="surrogateescape")
         if is_excluded(rel, exclude_patterns):
             continue
-        yield root / rel
+        path = root / rel
+        if not os.path.lexists(path):
+            warn(f"skipping tracked file missing from the working tree: {rel}")
+            continue
+        if path.is_dir() and not path.is_symlink():
+            # ls-files lists files only; a directory here is a submodule
+            # gitlink whose contents are not checked out.
+            warn(
+                f"submodule {rel} is not checked out; packing it as an empty "
+                "directory (run 'git submodule update --init' to include it)"
+            )
+        elif output_path is not None and is_output_file(path, output_path):
+            continue
+        yield path
 
 
 def walked_paths(
@@ -234,10 +296,10 @@ def walked_paths(
 
         for name in sorted(file_names):
             path = current / name
-            rel = safe_relative_path(root, path)
-            if path.resolve() == output_path:
-                continue
+            rel = f"{rel_current}/{name}" if rel_current else name
             if is_excluded(rel, exclude_patterns):
+                continue
+            if is_output_file(path, output_path):
                 continue
             yield path
 
@@ -445,6 +507,7 @@ def build_archive(
         raise ValueError("--chunk-size must be greater than zero")
     if text_encoding not in TEXT_ENCODING_CHOICES:
         raise ValueError(f"unsupported text encoding mode: {text_encoding}")
+    validate_patterns(exclude_patterns)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -473,7 +536,10 @@ def build_archive(
         emit_json_line(handle, header)
 
         if tracked_only:
-            files = sorted(tracked_paths(root, exclude_patterns), key=lambda p: p.as_posix())
+            files = sorted(
+                tracked_paths(root, exclude_patterns, output_path.resolve()),
+                key=lambda p: p.as_posix(),
+            )
             for directory in parent_dirs_for_tracked_files(root, files):
                 emit_json_line(handle, dir_record(root, directory))
                 entry_count += 1
