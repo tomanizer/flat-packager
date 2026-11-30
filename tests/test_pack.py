@@ -511,6 +511,33 @@ class GitignoreTests(PackTestCase):
                         "vendor/sub/cache/blob", "vendor/sub/inner/inner-secret.txt"):
             self.assertNotIn(dropped, paths)
 
+    def test_unreadable_submodule_is_packed_without_its_rules(self) -> None:
+        self.init_git_repo()
+        (self.source / "main.py").write_text("y = 2\n", encoding="utf-8")
+        (self.source / ".gitmodules").write_text(
+            '[submodule "sub"]\n\tpath = sub\n\turl = ./nowhere\n', encoding="utf-8"
+        )
+        sub_origin = self.work_dir / "sub-origin"
+        sub_origin.mkdir()
+        self.init_git_repo(sub_origin)
+        (sub_origin / "lib.py").write_text("x\n", encoding="utf-8")
+        git(sub_origin, "add", ".")
+        git(sub_origin, "commit", "-q", "-m", "sub")
+        head = subprocess.run(
+            ["git", "-C", str(sub_origin), "rev-parse", "HEAD"],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        git(self.source, "update-index", "--add", "--cacheinfo", f"160000,{head},sub")
+        (self.source / "sub").mkdir()
+        (self.source / "sub" / ".git").write_text("gitdir: /nonexistent/modules/sub\n")
+        (self.source / "sub" / "lib.py").write_text("x\n", encoding="utf-8")
+
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            pack(self.source, self.archive, respect_gitignore=True)
+        self.assertIn("not applying .gitignore rules inside submodule sub", stderr.getvalue())
+        self.assertIn("sub/lib.py", archive_paths(self.archive))
+
     def test_tracked_file_matching_gitignore_is_kept(self) -> None:
         self.make_repo()
         git(self.source, "add", "-f", "debug.log")
@@ -851,6 +878,35 @@ class NestedGitMetadataTests(PackTestCase):
         paths = archive_paths(self.archive)
         self.assertIn("nested/.git/HEAD", paths)
         self.assertIn("sub/.git", paths)
+
+    def test_subdir_git_metadata_check_is_case_insensitive(self) -> None:
+        self.init_git_repo()
+        (self.source / "a.txt").write_text("a\n")
+        if not (self.source / ".GIT").exists():  # case-sensitive filesystem
+            (self.source / ".GIT").mkdir()
+            (self.source / ".GIT" / "HEAD").write_text("x\n")
+        with self.assertRaisesRegex(ValueError, "--include-git"):
+            pack(self.source, self.archive, subdir=".GIT")
+        pack(self.source, self.archive)
+        self.assertFalse(
+            [p for p in archive_paths(self.archive) if p.split("/")[0].lower() == ".git"]
+        )
+
+    def test_rejected_selection_leaves_existing_output_alone(self) -> None:
+        self.init_git_repo()
+        (self.source / ".gitignore").write_text("build/\n")
+        (self.source / "build").mkdir()
+        (self.source / "build" / "x.o").write_text("x\n")
+        (self.source / "a.txt").write_text("a\n")
+        self.archive.write_text("previous archive\n")
+        for subdir, message in ((".git", "--include-git"), ("build", "ignored by .gitignore")):
+            with self.subTest(subdir=subdir):
+                with self.assertRaisesRegex(ValueError, message):
+                    pack(self.source, self.archive, subdir=subdir, respect_gitignore=True)
+                self.assertEqual(self.archive.read_text(), "previous archive\n")
+        with self.assertRaisesRegex(ValueError, "matched nothing"):
+            pack(self.source, self.archive, tracked_only=True, include_patterns=["*.nope"])
+        self.assertEqual(self.archive.read_text(), "previous archive\n")
 
 class OutputHandlingTests(PackTestCase):
     def test_chunk_spool_lives_next_to_the_output(self) -> None:

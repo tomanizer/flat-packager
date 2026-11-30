@@ -304,23 +304,26 @@ def build_markdown(
 
     skipped: set[str] = set()
     entries: list[Entry] = []
-    # Open first: if opening fails (e.g. an existing read-only file), there is
+    # Validate the selection before touching the output, so a rejected
+    # command never truncates or removes an existing file.
+    paths = select_paths(
+        root,
+        output_path,
+        tracked_only=tracked_only,
+        include_git=include_git,
+        exclude_patterns=exclude_patterns,
+        respect_gitignore=respect_gitignore,
+        include_patterns=include_patterns,
+        subdir=subdir,
+        default_excludes=DEFAULT_MARKDOWN_EXCLUDES if default_excludes else (),
+        skipped=skipped,
+    )
+    # Open next: if opening fails (e.g. an existing read-only file), there is
     # nothing of ours to clean up and the existing file must be left alone.
     handle = open_archive_for_write(output_path, compression=compression)
     try:
         with handle:
-            for path in select_paths(
-                root,
-                output_path,
-                tracked_only=tracked_only,
-                include_git=include_git,
-                exclude_patterns=exclude_patterns,
-                respect_gitignore=respect_gitignore,
-                include_patterns=include_patterns,
-                subdir=subdir,
-                default_excludes=DEFAULT_MARKDOWN_EXCLUDES if default_excludes else (),
-                skipped=skipped,
-            ):
+            for path in paths:
                 rel = safe_relative_path(root, path)
                 if path.is_symlink():
                     entries.append(Entry(rel, "symlink", path, os.readlink(path)))

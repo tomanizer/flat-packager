@@ -26,7 +26,8 @@ All notable changes to this project are documented in this file.
 - Git metadata is now skipped at every depth, not just at the top level: `.git`
   directories of nested repositories and the `.git` pointer files of
   submodules and worktrees are left out unless `--include-git` is given.
-  `--subdir .git` (or a path inside it) also requires `--include-git`.
+  `--subdir .git` (or a path inside it) also requires `--include-git`. Like
+  git, `.git` is matched case-insensitively.
 
 ### Added
 
@@ -45,7 +46,9 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
-- A failed pack no longer leaves a partial archive behind.
+- A failed pack no longer leaves a partial archive behind. Option errors
+  (such as a `--subdir` that is ignored or inside `.git`) are reported before
+  the output is opened, so an existing file of that name is left untouched.
 - Packing now uses bounded memory for format version 2. Files are opened and
   read once, with the hash computed while chunks are written. Previously every
   file was read fully into memory and read two or three times.
