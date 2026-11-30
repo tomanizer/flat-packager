@@ -727,5 +727,36 @@ class IncludeAndSubdirTests(PackTestCase):
                                  "src/pkg/data.json"})
 
 
+class OutputHandlingTests(PackTestCase):
+    def test_chunk_spool_lives_next_to_the_output(self) -> None:
+        import tempfile as tempfile_module
+
+        (self.source / "big.bin").write_bytes(b"\x00" * 5000)
+        dirs: list[object] = []
+        real = tempfile_module.SpooledTemporaryFile
+
+        def spy(*args, **kwargs):
+            dirs.append(kwargs.get("dir"))
+            return real(*args, **kwargs)
+
+        with patch("flat_packager.pack.tempfile.SpooledTemporaryFile", side_effect=spy):
+            pack(self.source, self.archive, chunk_size=1024)
+        self.assertEqual(dirs, [str(self.archive.parent)])
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root ignores file modes")
+    def test_unwritable_existing_output_is_left_alone(self) -> None:
+        from flat_packager.markdown import build_markdown
+
+        (self.source / "a.txt").write_text("a\n")
+        self.archive.write_text("previous archive\n")
+        os.chmod(self.archive, 0o444)
+        with self.assertRaises(PermissionError):
+            pack(self.source, self.archive)
+        self.assertEqual(self.archive.read_text(), "previous archive\n")
+        with self.assertRaises(PermissionError):
+            build_markdown(self.source, self.archive, "x", False, False, [], None)
+        self.assertEqual(self.archive.read_text(), "previous archive\n")
+
+
 if __name__ == "__main__":
     unittest.main()
