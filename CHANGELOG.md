@@ -46,6 +46,9 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- `flat-unpack --preserve-special-bits` now actually keeps setuid and setgid
+  bits. The mode was applied before the file contents were flushed, and Linux
+  and macOS clear these bits when an unprivileged process writes to a file.
 - A failed pack no longer leaves a partial archive behind. Option errors
   (such as a `--subdir` that is ignored or inside `.git`) are reported before
   the output is opened, so an existing file of that name is left untouched.

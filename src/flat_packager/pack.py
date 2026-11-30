@@ -421,7 +421,7 @@ def gitignored_paths(root: Path) -> set[str] | None:
     if "." in ignored:
         warn("the source directory itself is ignored by git; not applying .gitignore rules")
         return None
-    ignored.update(submodule_ignores(root, Path(toplevel_path)))
+    ignored.update(submodule_ignores(root))
     return ignored
 
 
@@ -452,27 +452,46 @@ def ignored_here(worktree: Path) -> set[str]:
     }
 
 
-def submodule_ignores(worktree: Path, toplevel: Path) -> set[str]:
+def gitlinks(worktree: Path) -> list[str]:
+    """Paths of gitlinks (submodules, embedded repos) at or below ``worktree``.
+
+    ``ls-files --stage`` lists the whole index, so lines are filtered as bytes
+    and only the (usually few) gitlinks are decoded.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(worktree), "ls-files", "-z", "--stage", "--", "."],
+            check=True,
+            capture_output=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        message = exc.stderr.decode("utf-8", errors="replace").strip()
+        raise ValueError(f"git ls-files failed while reading .gitignore rules: {message}") from exc
+    return [
+        raw.partition(b"\t")[2].decode("utf-8", errors="surrogateescape")
+        for raw in result.stdout.split(b"\0")
+        if raw.startswith(b"160000 ")
+    ]
+
+
+def submodule_ignores(worktree: Path) -> set[str]:
     """Ignored paths inside the checked-out submodules below ``worktree``.
 
     The superproject's query does not evaluate a submodule's own ignore rules
     (``ls-files --others`` has no ``--recurse-submodules``), so each one is
-    queried separately, recursively. A submodule git cannot read (e.g. a
-    broken ``.git`` pointer) is packed without its rules, with a warning.
+    queried separately, recursively. This also covers repositories embedded
+    with a plain ``git add`` (gitlinks without a ``.gitmodules`` entry). A
+    submodule git cannot read (e.g. a broken ``.git`` pointer) is packed
+    without its rules, with a warning.
     """
-    if not (toplevel / ".gitmodules").exists():
-        return set()  # no submodules; skip listing the whole index
     found: set[str] = set()
-    for entry in git_ls_files(worktree, "--stage", "--", "."):
-        meta, _, rel = entry.partition("\t")
-        if not meta.startswith("160000 "):
-            continue
+    for rel in gitlinks(worktree):
         submodule = worktree / rel
         if not (submodule / ".git").exists():
             continue  # not checked out; nothing to walk
         try:
             nested = ignored_here(submodule) - {"."}
-            nested |= submodule_ignores(submodule, submodule)
+            nested |= submodule_ignores(submodule)
         except ValueError as exc:
             warn(f"not applying .gitignore rules inside submodule {rel}: {exc}")
             continue

@@ -511,6 +511,25 @@ class GitignoreTests(PackTestCase):
                         "vendor/sub/cache/blob", "vendor/sub/inner/inner-secret.txt"):
             self.assertNotIn(dropped, paths)
 
+    def test_embedded_repo_without_gitmodules_keeps_its_ignore_rules(self) -> None:
+        self.init_git_repo()
+        (self.source / "a.py").write_text("a\n", encoding="utf-8")
+        inner = self.source / "inner"
+        inner.mkdir()
+        self.init_git_repo(inner)
+        (inner / ".gitignore").write_text("secret.txt\n", encoding="utf-8")
+        (inner / "x.py").write_text("x\n", encoding="utf-8")
+        git(inner, "add", ".")
+        git(inner, "commit", "-q", "-m", "inner")
+        git(self.source, "add", "a.py", "inner")  # a gitlink, no .gitmodules
+        (inner / "secret.txt").write_text("secret\n", encoding="utf-8")
+
+        with redirect_stderr(io.StringIO()):
+            pack(self.source, self.archive, respect_gitignore=True)
+        paths = archive_paths(self.archive)
+        self.assertIn("inner/x.py", paths)
+        self.assertNotIn("inner/secret.txt", paths)
+
     def test_unreadable_submodule_is_packed_without_its_rules(self) -> None:
         self.init_git_repo()
         (self.source / "main.py").write_text("y = 2\n", encoding="utf-8")
