@@ -473,6 +473,42 @@ class GitignoreTests(PackTestCase):
             self.assertNotIn(dropped, paths)
         self.restore()
 
+    def test_gitignore_rules_inside_checked_out_submodules_apply(self) -> None:
+        def make_repo(path: Path, ignore: str, tracked: str) -> None:
+            path.mkdir()
+            self.init_git_repo(path)
+            (path / ".gitignore").write_text(ignore, encoding="utf-8")
+            (path / tracked).write_text("tracked\n", encoding="utf-8")
+            git(path, "add", ".")
+            git(path, "commit", "-q", "-m", "init")
+
+        make_repo(self.work_dir / "inner-origin", "inner-secret.txt\n", "inner.py")
+        make_repo(self.work_dir / "sub-origin", "private.txt\ncache/\n", "lib.py")
+        sub_origin = self.work_dir / "sub-origin"
+        git(sub_origin, "submodule", "add", "-q", str(self.work_dir / "inner-origin"), "inner")
+        git(sub_origin, "commit", "-q", "-m", "nested")
+
+        self.init_git_repo()
+        (self.source / "main.py").write_text("y = 2\n", encoding="utf-8")
+        git(self.source, "submodule", "add", "-q", str(sub_origin), "vendor/sub")
+        git(self.source, "submodule", "update", "-q", "--init", "--recursive")
+        git(self.source, "commit", "-q", "-m", "init")
+        sub = self.source / "vendor" / "sub"
+        (sub / "private.txt").write_text("secret\n", encoding="utf-8")
+        (sub / "cache").mkdir()
+        (sub / "cache" / "blob").write_text("cached\n", encoding="utf-8")
+        (sub / "inner" / "inner-secret.txt").write_text("secret\n", encoding="utf-8")
+        (sub / "new.py").write_text("untracked but not ignored\n", encoding="utf-8")
+
+        pack(self.source, self.archive, respect_gitignore=True)
+        paths = archive_paths(self.archive)
+        for kept in ("main.py", "vendor/sub/lib.py", "vendor/sub/new.py",
+                     "vendor/sub/inner/inner.py"):
+            self.assertIn(kept, paths)
+        for dropped in ("vendor/sub/private.txt", "vendor/sub/cache",
+                        "vendor/sub/cache/blob", "vendor/sub/inner/inner-secret.txt"):
+            self.assertNotIn(dropped, paths)
+
     def test_tracked_file_matching_gitignore_is_kept(self) -> None:
         self.make_repo()
         git(self.source, "add", "-f", "debug.log")
@@ -757,6 +793,62 @@ class IncludeAndSubdirTests(PackTestCase):
         self.assertEqual(files, {"src/a.py", "src/pkg/b.py", "src/pkg/deep/c.py",
                                  "src/pkg/data.json"})
 
+
+    def test_subdir_keeps_significant_whitespace(self) -> None:
+        (self.source / "data").mkdir()
+        (self.source / "data" / "plain.txt").write_text("plain\n")
+        (self.source / "data ").mkdir()
+        (self.source / "data " / "spaced.txt").write_text("spaced\n")
+        pack(self.source, self.archive, subdir="data ")
+        files = {p for p, t in archive_paths(self.archive).items() if t == "file"}
+        self.assertEqual(files, {"data /spaced.txt"})
+
+    def test_subdir_inside_git_metadata_needs_include_git(self) -> None:
+        self.init_git_repo()
+        (self.source / "a.txt").write_text("a\n")
+        for subdir in (".git", ".git/refs"):
+            with self.subTest(subdir=subdir):
+                with self.assertRaisesRegex(ValueError, "--include-git"):
+                    pack(self.source, self.archive, subdir=subdir)
+        pack(self.source, self.archive, subdir=".git", include_git=True)
+        self.assertIn(".git/HEAD", archive_paths(self.archive))
+
+    @unittest.skipIf(sys.platform == "darwin" or os.name == "nt", "filesystem requires UTF-8 names")
+    def test_unselected_non_utf8_names_do_not_fail_include(self) -> None:
+        (self.source / "keep.py").write_text("keep\n")
+        try:
+            os.mkdir(os.fsencode(self.source) + b"/d\xff")
+            with open(os.fsencode(self.source) + b"/d\xff/x.bin", "wb") as handle:
+                handle.write(b"x")
+            with open(os.fsencode(self.source) + b"/f\xff.bin", "wb") as handle:
+                handle.write(b"x")
+        except OSError as exc:
+            self.skipTest(f"cannot create non-UTF-8 filename: {exc}")
+        pack(self.source, self.archive, include_patterns=["*.py"])
+        self.assertEqual(archive_paths(self.archive), {"keep.py": "file"})
+        with self.assertRaisesRegex(ValueError, "not valid UTF-8"):
+            pack(self.source, self.archive, include_patterns=["*.bin"])
+
+
+class NestedGitMetadataTests(PackTestCase):
+    def test_nested_git_dirs_and_pointer_files_are_skipped(self) -> None:
+        (self.source / "nested" / ".git").mkdir(parents=True)
+        (self.source / "nested" / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+        (self.source / "nested" / "code.py").write_text("x\n")
+        (self.source / "sub").mkdir()
+        (self.source / "sub" / ".git").write_text("gitdir: ../.git/modules/sub\n")
+        (self.source / "sub" / "lib.py").write_text("y\n")
+
+        pack(self.source, self.archive)
+        paths = archive_paths(self.archive)
+        self.assertIn("nested/code.py", paths)
+        self.assertIn("sub/lib.py", paths)
+        self.assertFalse([p for p in paths if ".git" in p.split("/")], paths)
+
+        pack(self.source, self.archive, include_git=True)
+        paths = archive_paths(self.archive)
+        self.assertIn("nested/.git/HEAD", paths)
+        self.assertIn("sub/.git", paths)
 
 class OutputHandlingTests(PackTestCase):
     def test_chunk_spool_lives_next_to_the_output(self) -> None:

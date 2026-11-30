@@ -81,7 +81,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--include-git",
         action="store_true",
-        help="Include the .git directory when walking a local directory.",
+        help=(
+            "Include git metadata (.git directories, and the .git pointer files of "
+            "submodules and worktrees) when walking a local directory."
+        ),
     )
     parser.add_argument(
         "--exclude",
@@ -403,47 +406,64 @@ def gitignored_paths(root: Path) -> set[str] | None:
             )
             return None
 
-    try:
-        result = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(root),
-                "ls-files",
-                "-z",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "--directory",
-            ],
-            check=True,
-            capture_output=True,
-        )
-    except subprocess.CalledProcessError as exc:
-        message = exc.stderr.decode("utf-8", errors="replace").strip()
-        raise ValueError(f"git ls-files failed while reading .gitignore rules: {message}") from exc
-
-    ignored = {
-        raw.decode("utf-8", errors="surrogateescape").rstrip("/")
-        for raw in result.stdout.split(b"\0")
-        if raw
-    }
+    ignored = ignored_in_worktree(root)
     if "." in ignored:
         warn("the source directory itself is ignored by git; not applying .gitignore rules")
         return None
     return ignored
 
 
+def git_ls_files(worktree: Path, *args: str) -> list[str]:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(worktree), "ls-files", "-z", *args],
+            check=True,
+            capture_output=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        message = exc.stderr.decode("utf-8", errors="replace").strip()
+        raise ValueError(f"git ls-files failed while reading .gitignore rules: {message}") from exc
+    return [
+        raw.decode("utf-8", errors="surrogateescape")
+        for raw in result.stdout.split(b"\0")
+        if raw
+    ]
+
+
+def ignored_in_worktree(worktree: Path) -> set[str]:
+    """Paths (relative to ``worktree``) that git ignores, including inside
+    checked-out submodules, whose own ignore rules the superproject's query
+    does not evaluate (``ls-files --others`` has no ``--recurse-submodules``).
+    """
+    ignored = {
+        path.rstrip("/")
+        for path in git_ls_files(
+            worktree, "--others", "--ignored", "--exclude-standard", "--directory"
+        )
+    }
+    for entry in git_ls_files(worktree, "--stage", "--", "."):
+        meta, _, rel = entry.partition("\t")
+        if not meta.startswith("160000 "):
+            continue
+        submodule = worktree / rel
+        if not (submodule / ".git").exists():
+            continue  # not checked out; nothing to walk
+        ignored.update(
+            f"{rel}/{path}" for path in ignored_in_worktree(submodule) if path != "."
+        )
+    return ignored
+
+
 def resolve_subdir(root: Path, subdir: str) -> str:
     """Validate ``--subdir`` and return it as a normalised root-relative path."""
-    rel = subdir.strip()
+    rel = subdir
     while rel.startswith("./"):
         rel = rel[2:]
     rel = rel.rstrip("/")
     parts = rel.split("/")
     if (
         not rel
-        or subdir.strip().startswith("/")
+        or subdir.startswith("/")
         or "\\" in rel
         or "\0" in rel
         or any(part in ("", ".", "..") for part in parts)
@@ -498,14 +518,16 @@ def walked_paths(
 ) -> Iterator[Path]:
     for current_root, dir_names, file_names in os.walk(start or root, topdown=True):
         current = Path(current_root)
-        rel_current = "" if current == root else safe_relative_path(root, current)
+        # Names are validated as UTF-8 only when a path is emitted, so entries
+        # that --include leaves out cannot fail the pack.
+        rel_current = "" if current == root else current.relative_to(root).as_posix()
 
         kept_dirs = []
         symlink_dirs = []
         for name in sorted(dir_names):
             path = current / name
             rel = f"{rel_current}/{name}" if rel_current else name
-            if not include_git and rel == ".git":
+            if not include_git and name == ".git":
                 continue
             if is_excluded(rel, exclude_patterns):
                 continue
@@ -527,6 +549,9 @@ def walked_paths(
         for name in sorted(file_names):
             path = current / name
             rel = f"{rel_current}/{name}" if rel_current else name
+            if not include_git and name == ".git":
+                # A submodule's or worktree's "gitdir:" pointer file.
+                continue
             if is_excluded(rel, exclude_patterns):
                 continue
             if ignored and rel in ignored:
@@ -806,6 +831,9 @@ def select_paths(
     given, recorded there (directories with a trailing ``/``).
     """
 
+    if subdir is not None and not include_git and ".git" in subdir.split("/"):
+        raise ValueError(f"--subdir {subdir} is git metadata; pass --include-git to pack it")
+
     def selected(rel: str) -> bool:
         if subdir is not None and not is_under(rel, subdir):
             return False
@@ -853,7 +881,7 @@ def select_paths(
         walked = (
             path
             for path in walked
-            if matches_any(safe_relative_path(root, path), include_patterns)
+            if matches_any(path.relative_to(root).as_posix(), include_patterns)
         )
     yield from with_parent_dirs(root, walked)
 

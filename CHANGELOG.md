@@ -13,14 +13,20 @@ All notable changes to this project are documented in this file.
   `build_archive()` API keeps `text_encoding="base64"` as its default.
 - **`flat-pack` now respects `.gitignore` by default** when the source is a git
   working tree, skipping the files `git status` hides (tracked files are always
-  included). Use `--no-gitignore` for the previous pack-everything behaviour.
+  included), including files ignored inside checked-out submodules. Use
+  `--no-gitignore` for the previous pack-everything behaviour.
   The `build_archive()` API keeps the old default (`respect_gitignore=False`).
 - With `--text-encoding auto|utf8`, only text files up to 4 MiB are stored
   inline as UTF-8. Larger files are stored as base64 chunks (format v2).
 - `--exclude` now uses gitignore-style matching. A pattern without `/`
   (`node_modules`, `*.pyc`) matches at any depth. A pattern with `/` is
   anchored to the repo root. `*` no longer matches across `/` (use `**`).
-  Excluding a directory excludes everything below it.
+  Excluding a directory excludes everything below it. Invalid patterns such
+  as `[z-a]` are reported as errors.
+- Git metadata is now skipped at every depth, not just at the top level: `.git`
+  directories of nested repositories and the `.git` pointer files of
+  submodules and worktrees are left out unless `--include-git` is given.
+  `--subdir .git` (or a path inside it) also requires `--include-git`.
 
 ### Added
 
