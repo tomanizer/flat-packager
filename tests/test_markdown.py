@@ -200,7 +200,7 @@ class MarkdownCliTests(MarkdownTestCase):
                 [sys.executable, "-m", command, str(self.output)],
                 capture_output=True,
                 text=True,
-                env={"PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
+                env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
             )
             self.assertNotEqual(result.returncode, 0, command)
             self.assertIn("Markdown export", result.stderr, command)
