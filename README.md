@@ -47,6 +47,23 @@ python3 pack_repo.py --help
 python3 unpack_repo.py --help
 ```
 
+## Upgrading from 0.4
+
+0.5.0 changes some `flat-pack` defaults, so the same command can produce a
+different archive than before:
+
+| Change | To get the 0.4 behaviour |
+|---|---|
+| Files ignored by git (`.gitignore`, `.git/info/exclude`) are skipped | `--no-gitignore` |
+| Known text files are stored as readable UTF-8, which `flat-unpack` older than 0.4.1 cannot restore | `--text-encoding base64` |
+| `--exclude` uses gitignore-style patterns: `name` matches at any depth, `*` no longer crosses `/` (use `**`) | Anchor patterns with a leading `/` or use `**` |
+| Nested `.git` directories and submodule `.git` files are skipped | `--include-git` |
+
+Restoring is unchanged: `flat-unpack` 0.5.0 restores archives made by any
+earlier version. The Python API (`build_archive()`) keeps the 0.4 defaults for
+text encoding (`base64`) and `.gitignore` (not respected), but uses the new
+exclude matching. See [CHANGELOG.md](CHANGELOG.md) for the full list.
+
 ## Pack a Repository
 
 Pack a local repository:
