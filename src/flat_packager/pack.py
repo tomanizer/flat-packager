@@ -14,12 +14,14 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
+import warnings
 from collections.abc import Iterable, Iterator, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TextIO
 from urllib.parse import urlsplit
 
+from ._deprecation import warn_positional
 from .archive import (
     ARCHIVE_KIND,
     ARCHIVE_VERSION,
@@ -239,7 +241,7 @@ def repo_name_from_source(source: str) -> str:
     return name
 
 
-def prepare_source(
+def _prepare_source(
     source: str,
     branch: str | None = None,
     recurse_submodules: bool = False,
@@ -989,20 +991,21 @@ def spool_dir_for(output_path: Path) -> Path | None:
     return parent if os.access(parent, os.W_OK | os.X_OK) else None
 
 
+@warn_positional(3)
 def build_archive(
     root: Path,
     output_path: Path,
     source_label: str,
-    tracked_only: bool,
-    include_git: bool,
-    exclude_patterns: list[str],
-    max_file_bytes: int | None,
+    tracked_only: bool = False,
+    include_git: bool = False,
+    exclude_patterns: list[str] | None = None,
+    max_file_bytes: int | None = None,
     format_version: int = ARCHIVE_VERSION,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     compression: str = "auto",
-    text_encoding: str = "base64",
+    text_encoding: str | None = None,
     max_inline_text_bytes: int = DEFAULT_MAX_INLINE_TEXT_BYTES,
-    respect_gitignore: bool = False,
+    respect_gitignore: bool | None = None,
     fail_on_secrets: bool = False,
     include_patterns: list[str] | None = None,
     subdir: str | None = None,
@@ -1016,7 +1019,28 @@ def build_archive(
     applies), and ``subdir`` restricts packing to one directory while keeping
     root-relative archive paths. If packing fails, the partially written
     archive is removed.
+
+    Leaving ``text_encoding`` (``"base64"``) or ``respect_gitignore`` (``False``)
+    unset is deprecated: their defaults change to ``"auto"`` and ``True`` in 1.0.
     """
+    if text_encoding is None:
+        warnings.warn(
+            "build_archive(): text_encoding defaults to 'base64' but will default to 'auto' "
+            "in 1.0; pass text_encoding explicitly",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+        text_encoding = "base64"
+    if respect_gitignore is None:
+        warnings.warn(
+            "build_archive(): respect_gitignore defaults to False but will default to True "
+            "in 1.0; pass respect_gitignore explicitly",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+        respect_gitignore = False
+    if exclude_patterns is None:
+        exclude_patterns = []
     if format_version not in (1, 2):
         raise ValueError(f"unsupported archive format version: {format_version}")
     if chunk_size <= 0:
@@ -1138,7 +1162,7 @@ def main() -> int:
     args = parse_args()
     temp_dir: str | None = None
     try:
-        root, temp_dir = prepare_source(
+        root, temp_dir = _prepare_source(
             args.source,
             branch=args.branch,
             recurse_submodules=args.recurse_submodules,

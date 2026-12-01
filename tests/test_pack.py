@@ -17,9 +17,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from flat_packager.archive import read_json_lines
 from flat_packager.pack import (
+    _prepare_source,
     build_archive,
     is_excluded,
-    prepare_source,
     repo_name_from_source,
     safe_relative_path,
 )
@@ -62,6 +62,8 @@ def pack(root: Path, archive: Path, **kwargs) -> tuple[int, int]:
         "include_git": False,
         "exclude_patterns": [],
         "max_file_bytes": None,
+        "text_encoding": "base64",
+        "respect_gitignore": False,
     }
     options.update(kwargs)
     return build_archive(root=root, output_path=archive, **options)
@@ -272,7 +274,7 @@ class RemoteRootNameTests(unittest.TestCase):
     def test_remote_clone_directory_uses_repo_name(self) -> None:
         with patch("flat_packager.pack.subprocess.run") as run:
             run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
-            clone_path, temp_dir = prepare_source("owner/widgets")
+            clone_path, temp_dir = _prepare_source("owner/widgets")
         self.addCleanup(shutil.rmtree, temp_dir, ignore_errors=True)
         self.assertEqual(clone_path.name, "widgets")
         self.assertEqual(run.call_args.args[0][-1], str(Path(temp_dir) / "widgets"))

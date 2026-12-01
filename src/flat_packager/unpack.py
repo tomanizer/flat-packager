@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ._deprecation import warn_positional
 from .archive import ARCHIVE_KIND, SUPPORTED_ARCHIVE_VERSIONS, read_json_lines
 from .content import file_content_bytes, validate_inline_file_record
 
@@ -480,7 +481,7 @@ def validate_end_record(
             raise ValueError(f"{key} count mismatch: expected {expected}, got {actual}")
 
 
-def process_archive(
+def _process_archive(
     archive_path: Path,
     *,
     write_root: Path | None = None,
@@ -594,8 +595,8 @@ def process_archive(
     )
 
 
-def load_and_validate_archive(archive_path: Path) -> ArchiveManifest:
-    return process_archive(archive_path, collect_records=True)
+def _load_and_validate_archive(archive_path: Path) -> ArchiveManifest:
+    return _process_archive(archive_path, collect_records=True)
 
 
 def ensure_output_replaceable(output_dir: Path, overwrite: bool) -> None:
@@ -638,16 +639,17 @@ def replace_output_with_staging(staging_dir: Path, output_dir: Path, overwrite: 
                 backup_dir.unlink()
 
 
+@warn_positional(2)
 def restore_archive(
     archive_path: Path,
     output_dir: Path,
-    overwrite: bool,
-    verify_only: bool,
-    no_symlinks: bool,
+    overwrite: bool = False,
+    verify_only: bool = False,
+    no_symlinks: bool = False,
     preserve_special_bits: bool = False,
 ) -> tuple[int, int]:
     if verify_only:
-        manifest = process_archive(archive_path)
+        manifest = _process_archive(archive_path)
         return manifest.entries, manifest.files
 
     output_dir = absolute_path(output_dir)
@@ -662,7 +664,7 @@ def restore_archive(
     )
     staging_dir: Path | None = staging_path
     try:
-        manifest = process_archive(
+        manifest = _process_archive(
             archive_path,
             write_root=staging_path,
             no_symlinks=no_symlinks,

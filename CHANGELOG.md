@@ -2,6 +2,33 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.6.0] - 2026-12-01
+
+### Deprecated
+
+- `flat_packager.prepare_source`, `flat_packager.process_archive` and
+  `flat_packager.load_and_validate_archive` are internal. They are no longer
+  in `__all__`, still importable from `flat_packager` with a
+  `DeprecationWarning`, and will be removed in 1.0. The public API is
+  `build_archive`, `restore_archive`, `inspect_data`, `ArchiveManifest` and
+  `__version__`; submodules are internal.
+- Calling `build_archive()` without `text_encoding` or `respect_gitignore`
+  emits a `DeprecationWarning`. In 1.0 their defaults change to the CLI's,
+  `"auto"` and `True`. Pass both explicitly to keep the current behaviour
+  (`text_encoding="base64"`, `respect_gitignore=False`) or opt in early.
+- Passing `build_archive()` options after `source_label`, or
+  `restore_archive()` options after `output_dir`, positionally emits a
+  `DeprecationWarning`. They become keyword-only in 1.0.
+
+### Changed
+
+- `inspect_data(archive_path)` now loads and validates the archive itself; the
+  `manifest` argument is optional.
+- `build_archive()` options `tracked_only`, `include_git`, `exclude_patterns`
+  and `max_file_bytes`, and `restore_archive()` options `overwrite`,
+  `verify_only` and `no_symlinks`, now have defaults (`False`, `False`, no
+  excludes, no limit; `False`, `False`, `False`).
+
 ## [0.5.2] - 2026-12-01
 
 ### Security

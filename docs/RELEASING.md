@@ -28,6 +28,13 @@ Console scripts: `flat-pack`, `flat-unpack`, `flat-inspect`, `flat-verify`.
 
 7. Publish the GitHub release. The `Publish` workflow builds, checks, and uploads the
    wheel/sdist to PyPI.
+8. If this release writes something the golden archive fixtures don't cover yet
+   (a new encoding, record type or format version), add fixtures made by it in a
+   follow-up PR: add its variants to `scripts/make_golden_archives.sh`, run
+   `scripts/make_golden_archives.sh X.Y.Z`, and update the table in
+   `tests/fixtures/archives/README.md` and `EXPECTED_FIXTURES` in
+   `tests/test_golden_archives.py`. It has to happen after publishing because the
+   script installs the release from PyPI.
 
 ## First-time PyPI setup
 

@@ -131,7 +131,13 @@ class MarkdownOutputTests(MarkdownTestCase):
 
         (self.source / "package-lock.json").write_text("{}\n")
         archive = self.work_dir / "out.txt"
-        build_archive(self.source, archive, "x", False, False, [], None)
+        build_archive(
+            root=self.source,
+            output_path=archive,
+            source_label="x",
+            text_encoding="base64",
+            respect_gitignore=False,
+        )
         paths = {r.get("path") for _l, r in read_json_lines(archive)}
         self.assertIn("package-lock.json", paths)
 

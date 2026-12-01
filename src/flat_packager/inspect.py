@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .archive import detect_archive_compression
-from .unpack import ArchiveManifest, load_and_validate_archive
+from .unpack import ArchiveManifest, _load_and_validate_archive
 
 
 def parse_args() -> argparse.Namespace:
@@ -49,7 +49,10 @@ def symlink_records(manifest: ArchiveManifest) -> list[dict[str, Any]]:
     return [record for _line_number, record in manifest.records if record.get("type") == "symlink"]
 
 
-def inspect_data(archive_path: Path, manifest: ArchiveManifest) -> dict[str, Any]:
+def inspect_data(archive_path: Path, manifest: ArchiveManifest | None = None) -> dict[str, Any]:
+    """Summarize an archive. Loads and validates it unless ``manifest`` is given."""
+    if manifest is None:
+        manifest = _load_and_validate_archive(archive_path)
     files = file_records(manifest)
     symlinks = symlink_records(manifest)
     largest_files = sorted(files, key=lambda record: int(record.get("size", 0)), reverse=True)
@@ -122,7 +125,7 @@ def main() -> int:
     archive_path = Path(args.archive).expanduser().resolve()
 
     try:
-        manifest = load_and_validate_archive(archive_path)
+        manifest = _load_and_validate_archive(archive_path)
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
