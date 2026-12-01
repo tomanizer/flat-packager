@@ -686,7 +686,7 @@ class RoundTripTests(unittest.TestCase):
         with patch("flat_packager.pack.subprocess.run") as run:
             run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
             _clone_path, temp_dir = _prepare_source(
-                "owner/repo",
+                "gh:owner/repo",
                 branch="release",
                 recurse_submodules=True,
                 shallow=False,
@@ -702,6 +702,7 @@ class RoundTripTests(unittest.TestCase):
                 "--branch",
                 "release",
                 "--recurse-submodules",
+                "--",
                 "https://github.com/owner/repo.git",
                 str(Path(temp_dir) / "repo"),
             ],

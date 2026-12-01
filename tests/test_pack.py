@@ -259,6 +259,7 @@ class RemoteRootNameTests(unittest.TestCase):
     def test_repo_name_from_source(self) -> None:
         cases = {
             "owner/repo": "repo",
+            "gh:owner/repo": "repo",
             "https://github.com/owner/my-repo.git": "my-repo",
             "https://github.com/owner/my-repo": "my-repo",
             "https://github.com/owner/my-repo/": "my-repo",
@@ -274,10 +275,64 @@ class RemoteRootNameTests(unittest.TestCase):
     def test_remote_clone_directory_uses_repo_name(self) -> None:
         with patch("flat_packager.pack.subprocess.run") as run:
             run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
-            clone_path, temp_dir = _prepare_source("owner/widgets")
+            clone_path, temp_dir = _prepare_source("gh:owner/widgets")
         self.addCleanup(shutil.rmtree, temp_dir, ignore_errors=True)
         self.assertEqual(clone_path.name, "widgets")
         self.assertEqual(run.call_args.args[0][-1], str(Path(temp_dir) / "widgets"))
+
+
+class SourceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # Relative sources are resolved against the working directory.
+        self.work_dir = Path(tempfile.mkdtemp(prefix="flat-packager-source-"))
+        self.addCleanup(shutil.rmtree, self.work_dir, ignore_errors=True)
+        old_cwd = os.getcwd()
+        os.chdir(self.work_dir)
+        self.addCleanup(os.chdir, old_cwd)
+
+    def clone(self, source: str) -> subprocess.CompletedProcess:
+        with patch("flat_packager.pack.subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
+            _clone_path, temp_dir = _prepare_source(source)
+        self.addCleanup(shutil.rmtree, temp_dir, ignore_errors=True)
+        return run.call_args
+
+    def test_missing_local_path_is_not_sent_to_github(self) -> None:
+        (self.work_dir / "src").mkdir()
+        for source in ("nosuchdir/sub", "src/typo"):
+            with self.subTest(source=source), patch("flat_packager.pack.subprocess.run") as run:
+                with self.assertRaisesRegex(SystemExit, f"use gh:{source}"):
+                    _prepare_source(source)
+                run.assert_not_called()
+
+    def test_gh_prefix_clones_from_github_without_prompting(self) -> None:
+        call = self.clone("gh:owner/widgets")
+        command = call.args[0]
+        self.assertEqual(command[-3:-1], ["--", "https://github.com/owner/widgets.git"])
+        self.assertEqual(call.kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
+        self.assertIn("PATH", call.kwargs["env"])
+        call = self.clone("gh:owner/widgets.git")
+        self.assertEqual(call.args[0][-2], "https://github.com/owner/widgets.git")
+
+    def test_git_urls_are_cloned_as_given(self) -> None:
+        for url in ("https://example.com/a/b.git", "git@github.com:owner/repo.git"):
+            with self.subTest(url=url):
+                self.assertEqual(self.clone(url).args[0][-2], url)
+
+    def test_malformed_gh_source_is_rejected(self) -> None:
+        for source in ("gh:", "gh:owner", "gh:a/b/c", "gh:../x"):
+            with self.subTest(source=source), patch("flat_packager.pack.subprocess.run") as run:
+                with self.assertRaisesRegex(SystemExit, "expected gh:owner/repo"):
+                    _prepare_source(source)
+                run.assert_not_called()
+
+    def test_existing_local_path_wins(self) -> None:
+        (self.work_dir / "owner" / "repo").mkdir(parents=True)
+        with patch("flat_packager.pack.subprocess.run") as run:
+            path, temp_dir = _prepare_source("owner/repo")
+        run.assert_not_called()
+        self.assertIsNone(temp_dir)
+        self.assertEqual(path, (self.work_dir / "owner" / "repo").resolve())
 
 
 class FilenameTests(PackTestCase):
@@ -1062,6 +1117,154 @@ class OutputHandlingTests(PackTestCase):
         with self.assertRaises(PermissionError):
             build_markdown(self.source, self.archive, "x", False, False, [], None)
         self.assertEqual(self.archive.read_text(), "previous archive\n")
+
+
+NEEDS_UNPRIVILEGED_POSIX = unittest.skipIf(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    "needs an unprivileged POSIX user",
+)
+
+
+class UnreadableDirectoryTests(PackTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        (self.source / "keep.txt").write_text("k\n")
+        self.locked = self.source / "locked"
+        (self.locked / "inner").mkdir(parents=True)
+        (self.locked / "inner" / "data.txt").write_text("d\n")
+        self.locked.chmod(0)
+
+    def tearDown(self) -> None:
+        self.locked.chmod(0o755)
+        super().tearDown()
+
+    @NEEDS_UNPRIVILEGED_POSIX
+    def test_unreadable_directory_fails_the_pack(self) -> None:
+        self.archive.write_text("previous archive\n")
+        with self.assertRaisesRegex(OSError, "cannot read directory locked: .*--exclude"):
+            pack(self.source, self.archive)
+        self.assertEqual(self.archive.read_text(), "previous archive\n")
+
+    @NEEDS_UNPRIVILEGED_POSIX
+    def test_excluding_the_unreadable_directory_works(self) -> None:
+        pack(self.source, self.archive, exclude_patterns=["locked"])
+        self.assertEqual(set(archive_paths(self.archive)), {"keep.txt"})
+
+    @NEEDS_UNPRIVILEGED_POSIX
+    def test_unreadable_directory_fails_markdown_export_and_cli(self) -> None:
+        from flat_packager.markdown import build_markdown
+        from flat_packager.pack import main as pack_main
+
+        with self.assertRaisesRegex(OSError, "cannot read directory locked"):
+            build_markdown(self.source, self.work_dir / "x.md", "x", False, False, [], None)
+        stderr = io.StringIO()
+        argv = ["flat-pack", str(self.source), str(self.archive)]
+        with patch.object(sys, "argv", argv), redirect_stderr(stderr):
+            self.assertEqual(pack_main(), 1)
+        self.assertIn("error: [Errno 13] cannot read directory locked", stderr.getvalue())
+        self.assertFalse(self.archive.exists())
+
+
+class AtomicOutputTests(PackTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        (self.source / "a.txt").write_text("a\n")
+
+    def assert_no_staging_left(self, directory: Path) -> None:
+        self.assertEqual([p.name for p in directory.iterdir() if "flat-pack-" in p.name], [])
+
+    def test_failed_pack_keeps_the_previous_archive(self) -> None:
+        (self.source / ".env").write_text("TOKEN=x\n")
+        self.archive.write_text("previous archive\n")
+        with redirect_stderr(io.StringIO()), self.assertRaisesRegex(ValueError, "secret"):
+            pack(self.source, self.archive, fail_on_secrets=True)
+        self.assertEqual(self.archive.read_text(), "previous archive\n")
+        self.assert_no_staging_left(self.work_dir)
+
+    def test_interrupted_pack_keeps_the_previous_archive(self) -> None:
+        self.archive.write_text("previous archive\n")
+        with patch("flat_packager.pack.emit_file_records", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                pack(self.source, self.archive)
+        self.assertEqual(self.archive.read_text(), "previous archive\n")
+        self.assert_no_staging_left(self.work_dir)
+
+    def test_failed_markdown_export_keeps_the_previous_file(self) -> None:
+        from flat_packager.markdown import build_markdown
+
+        output = self.work_dir / "out.md"
+        output.write_text("previous export\n")
+        with patch("flat_packager.markdown.write_file_body", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                build_markdown(self.source, output, "x", False, False, [], None)
+        self.assertEqual(output.read_text(), "previous export\n")
+        self.assert_no_staging_left(self.work_dir)
+
+    def test_output_inside_the_source_tree_does_not_pack_itself(self) -> None:
+        (self.source / "sub").mkdir()
+        (self.source / "sub" / "b.txt").write_text("b\n")
+        output = self.source / "sub" / "out.flat.txt"
+        for _ in range(2):  # the second run also replaces an existing archive
+            pack(self.source, output)
+            self.assertEqual(
+                set(archive_paths(output)), {"a.txt", "sub", "sub/b.txt"}, archive_paths(output)
+            )
+        self.assert_no_staging_left(self.source / "sub")
+
+    def test_user_directory_named_like_staging_is_packed(self) -> None:
+        output = self.source / "out.flat.txt"
+        lookalike = self.source / ".out.flat.txt.flat-pack-results"
+        lookalike.mkdir()
+        (lookalike / "important.txt").write_text("keep me\n")
+        pack(self.source, output)
+        self.assertIn(".out.flat.txt.flat-pack-results/important.txt", archive_paths(output))
+
+    @unittest.skipIf(os.name == "nt", "needs POSIX symlinks")
+    def test_compression_follows_the_requested_name_not_the_symlink_target(self) -> None:
+        for link_name, target_name, gzipped in (
+            ("archive.gz", "actual", True),
+            ("plain.txt", "actual.gz", False),
+        ):
+            with self.subTest(link=link_name):
+                target = self.work_dir / target_name
+                target.write_text("old\n")
+                link = self.work_dir / link_name
+                link.symlink_to(target)
+                pack(self.source, link)
+                self.assertEqual(target.read_bytes()[:2] == b"\x1f\x8b", gzipped)
+                self.assertIn("a.txt", archive_paths(target))
+
+    @unittest.skipIf(os.name == "nt", "POSIX modes")
+    def test_existing_mode_is_kept_and_new_files_follow_the_umask(self) -> None:
+        self.archive.write_text("old\n")
+        self.archive.chmod(0o640)
+        pack(self.source, self.archive)
+        self.assertEqual(stat.S_IMODE(self.archive.stat().st_mode), 0o640)
+
+        umask = os.umask(0o027)
+        try:
+            fresh = self.work_dir / "fresh.flat.txt"
+            pack(self.source, fresh)
+        finally:
+            os.umask(umask)
+        self.assertEqual(stat.S_IMODE(fresh.stat().st_mode), 0o640)
+
+    @unittest.skipIf(os.name == "nt", "needs POSIX symlinks")
+    def test_symlinked_output_is_written_through(self) -> None:
+        real = self.work_dir / "real.flat.txt"
+        real.write_text("old\n")
+        self.archive.symlink_to(real)
+        pack(self.source, self.archive)
+        self.assertTrue(self.archive.is_symlink())
+        self.assertIn("a.txt", archive_paths(real))
+
+    def test_gzip_header_records_the_real_name(self) -> None:
+        output = self.work_dir / "out.flat.txt.gz"
+        pack(self.source, output)
+        data = output.read_bytes()
+        self.assertTrue(data[3] & 0x08, "FNAME flag")
+        self.assertEqual(data[10 : data.index(b"\0", 10)], b"out.flat.txt")
+        self.assertIn("a.txt", archive_paths(output))
 
 
 if __name__ == "__main__":

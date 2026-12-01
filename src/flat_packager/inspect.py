@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
+from ._terminal import print_error, printable, run_main
 from .archive import detect_archive_compression
 from .unpack import ArchiveManifest, _load_and_validate_archive
 
@@ -89,15 +89,15 @@ def inspect_data(archive_path: Path, manifest: ArchiveManifest | None = None) ->
 
 
 def print_text(data: dict[str, Any], limit: int) -> None:
-    print(f"Archive: {data['archive']}")
+    print(f"Archive: {printable(data['archive'])}")
     print(f"Version: {data['version']}")
     print(f"Compression: {data['compression']}")
     if data.get("source"):
-        print(f"Source: {data['source']}")
+        print(f"Source: {printable(data['source'])}")
     if data.get("created_at"):
-        print(f"Created: {data['created_at']}")
+        print(f"Created: {printable(data['created_at'])}")
     if data.get("root_name"):
-        print(f"Root: {data['root_name']}")
+        print(f"Root: {printable(data['root_name'])}")
     print(
         "Entries: "
         f"{data['entries']} "
@@ -110,24 +110,24 @@ def print_text(data: dict[str, Any], limit: int) -> None:
     if largest_files:
         print("Largest files:")
         for record in largest_files:
-            chunk_text = f", {record['chunks']} chunks" if record.get("chunks") else ""
-            print(f"  {human_size(int(record['size']))}  {record['path']}{chunk_text}")
+            chunk_text = f", {printable(record['chunks'])} chunks" if record.get("chunks") else ""
+            print(f"  {human_size(int(record['size']))}  {printable(record['path'])}{chunk_text}")
 
     symlinks = data["symlink_records"][: max(limit, 0)]
     if symlinks:
         print("Symlinks:")
         for record in symlinks:
-            print(f"  {record['path']} -> {record['target']}")
+            print(f"  {printable(record['path'])} -> {printable(record['target'])}")
 
 
-def main() -> int:
+def _main() -> int:
     args = parse_args()
     archive_path = Path(args.archive).expanduser().resolve()
 
     try:
         manifest = _load_and_validate_archive(archive_path)
     except (OSError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print_error(exc)
         return 1
 
     data = inspect_data(archive_path, manifest)
@@ -139,6 +139,10 @@ def main() -> int:
     else:
         print_text(data, limit)
     return 0
+
+
+def main() -> int:
+    return run_main(_main)
 
 
 if __name__ == "__main__":

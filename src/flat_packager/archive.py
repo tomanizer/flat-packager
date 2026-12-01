@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import zlib
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, TextIO
@@ -36,6 +37,11 @@ def should_compress(path: Path, compression: str) -> bool:
     raise ValueError(f"unsupported compression mode: {compression}")
 
 
+def resolve_compression(path: Path, compression: str) -> str:
+    """``"gzip"`` or ``"none"``: what ``compression`` means for ``path``."""
+    return "gzip" if should_compress(path, compression) else "none"
+
+
 def open_archive_for_write(
     path: Path,
     compression: str = "auto",
@@ -59,9 +65,19 @@ def emit_json_line(handle: TextIO, payload: dict[str, object]) -> None:
     handle.write(encode_json_line(payload))
 
 
+def _lines(handle: TextIO, archive_path: Path) -> Iterator[str]:
+    """Lines of ``handle``, reporting a damaged gzip stream as a ValueError."""
+    try:
+        yield from handle
+    except (EOFError, zlib.error, gzip.BadGzipFile) as exc:
+        raise ValueError(
+            f"{archive_path}: compressed archive is truncated or corrupt ({exc})"
+        ) from exc
+
+
 def read_json_lines(archive_path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
     with open_archive_for_read(archive_path) as handle:
-        for line_number, line in enumerate(handle, start=1):
+        for line_number, line in enumerate(_lines(handle, archive_path), start=1):
             stripped = line.strip()
             if not stripped:
                 continue

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import errno
 import hashlib
 import itertools
@@ -22,6 +23,7 @@ from typing import TextIO
 from urllib.parse import urlsplit
 
 from ._deprecation import warn_positional
+from ._terminal import run_main
 from .archive import (
     ARCHIVE_KIND,
     ARCHIVE_VERSION,
@@ -29,6 +31,7 @@ from .archive import (
     emit_json_line,
     encode_json_line,
     open_archive_for_write,
+    resolve_compression,
 )
 from .patterns import matches_any, validate_patterns
 from .secret_files import looks_like_secret
@@ -55,8 +58,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "source",
         help=(
-            "Repository source. Use a local path, a git URL, or owner/repo "
-            "shorthand for public GitHub repos."
+            "Repository source: a local path, a git URL, or gh:owner/repo for a GitHub repository."
         ),
     )
     parser.add_argument("output", help="Path to write the flat text archive.")
@@ -198,24 +200,33 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+GITHUB_PREFIX = "gh:"
+
+
+def github_shorthand(source: str) -> tuple[str, str] | None:
+    """``(owner, repo)`` for ``owner/repo``-shaped text, otherwise None."""
+    parts = source.split("/")
+    if len(parts) == 2 and all(parts) and not any(part in (".", "..") for part in parts):
+        return parts[0], parts[1]
+    return None
+
+
 def looks_like_git_source(source: str) -> bool:
-    if source.startswith(("http://", "https://", "ssh://", "git@")):
+    if source.startswith(("http://", "https://", "ssh://", "git@", GITHUB_PREFIX)):
         return True
-    if source.endswith(".git"):
-        return True
-    if "/" in source and not Path(source).exists():
-        owner_repo = source.split("/")
-        return len(owner_repo) == 2 and all(owner_repo)
-    return False
+    return source.endswith(".git")
 
 
 def normalize_source(source: str) -> str:
-    if (
-        "/" in source
-        and not Path(source).exists()
-        and not source.startswith(("http://", "https://", "ssh://", "git@"))
-    ):
-        owner, repo = source.split("/", 1)
+    """The URL to clone. Only ``gh:owner/repo`` is expanded to a GitHub URL, so
+    a mistyped local path is never sent to GitHub."""
+    if source.startswith(GITHUB_PREFIX):
+        shorthand = github_shorthand(source[len(GITHUB_PREFIX) :])
+        if shorthand is None:
+            raise SystemExit(f"expected gh:owner/repo, got: {source}")
+        owner, repo = shorthand
+        if repo.endswith(".git"):
+            repo = repo[: -len(".git")]
         return f"https://github.com/{owner}/{repo}.git"
     return source
 
@@ -254,6 +265,11 @@ def _prepare_source(
         return path.resolve(), None
 
     if not looks_like_git_source(source):
+        if github_shorthand(source) is not None:
+            raise SystemExit(
+                f"source does not exist: {source} "
+                f"(to pack the GitHub repository, use {GITHUB_PREFIX}{source})"
+            )
         raise SystemExit(f"source does not exist and does not look like a git repo: {source}")
 
     clone_url = normalize_source(source)
@@ -266,9 +282,11 @@ def _prepare_source(
         command.extend(["--branch", branch])
     if recurse_submodules:
         command.append("--recurse-submodules")
-    command.extend([clone_url, str(clone_path)])
+    command.extend(["--", clone_url, str(clone_path)])
+    # Fail instead of stopping at a username/password prompt.
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     try:
-        subprocess.run(command, check=True)
+        subprocess.run(command, check=True, env=env)
     except FileNotFoundError as exc:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise SystemExit("git is required to clone remote repositories") from exc
@@ -576,8 +594,24 @@ def walked_paths(
     start: Path | None = None,
     default_excludes: Sequence[str] = (),
     skipped: set[str] | None = None,
+    staging_dirs: Sequence[Path] = (),
 ) -> Iterator[Path]:
-    for current_root, dir_names, file_names in os.walk(start or root, topdown=True):
+    def unreadable(exc: OSError) -> None:
+        # os.walk would otherwise skip the directory, and everything in it, silently.
+        where = exc.filename if exc.filename is not None else start or root
+        try:
+            rel = Path(where).relative_to(root).as_posix()
+        except ValueError:
+            rel = str(where)
+        raise OSError(
+            exc.errno,
+            f"cannot read directory {rel or '.'}: {exc.strerror} "
+            "(fix its permissions or leave it out with --exclude)",
+        ) from exc
+
+    for current_root, dir_names, file_names in os.walk(
+        start or root, topdown=True, onerror=unreadable
+    ):
         current = Path(current_root)
         # Names are validated as UTF-8 only when a path is emitted, so entries
         # that --include leaves out cannot fail the pack.
@@ -598,6 +632,8 @@ def walked_paths(
                 continue
             if path.is_symlink():
                 symlink_dirs.append(path)
+                continue
+            if is_staging_dir(path, staging_dirs):
                 continue
             kept_dirs.append(name)
         dir_names[:] = kept_dirs
@@ -889,6 +925,7 @@ def select_paths(
     subdir: str | None,
     default_excludes: Sequence[str] = (),
     skipped: set[str] | None = None,
+    staging_dirs: Sequence[Path] = (),
 ) -> Iterator[Path]:
     """Return the directories, files and symlinks to pack, parents first.
 
@@ -951,6 +988,7 @@ def select_paths(
         start,
         default_excludes,
         skipped,
+        staging_dirs,
     )
     if include_patterns:
         walked = (
@@ -973,6 +1011,75 @@ def remove_failed_output(output_path: Path) -> None:
             output_path.unlink()
     except OSError:
         pass
+
+
+def is_staging_dir(path: Path, staging_dirs: Sequence[Path]) -> bool:
+    """True if ``path`` is a staging directory :func:`atomic_output` created
+    for this run, so a pack written inside its own source tree does not pick
+    up its own half-written output."""
+    for staging in staging_dirs:
+        if path.name == staging.name:
+            try:
+                if os.path.samefile(path, staging):
+                    return True
+            except OSError:
+                pass
+    return False
+
+
+@contextlib.contextmanager
+def atomic_output(output_path: Path, staging_dirs: list[Path] | None = None) -> Iterator[Path]:
+    """Yield the path to write the output to, and put it in place on success.
+
+    A regular file (or a new path) is written in a staging directory next to
+    it and renamed over ``output_path`` only once complete, so a failed or
+    interrupted pack leaves any previous file untouched. A symlinked output is
+    followed, so the link itself is kept. An existing file keeps its mode.
+
+    Anything else, such as ``/dev/null`` or a FIFO, and an output whose
+    directory is not writable, is written in place as before. Then, on failure,
+    a partly written regular file is removed.
+
+    The staging directory is appended to ``staging_dirs``, if given, so a path
+    walk that is still running can leave it out.
+    """
+    target = Path(os.path.realpath(output_path))
+    try:
+        existing: os.stat_result | None = target.stat()
+    except FileNotFoundError:
+        existing = None
+    if existing is not None and stat.S_ISREG(existing.st_mode) and not os.access(target, os.W_OK):
+        # Renaming would replace a read-only file that opening refuses to touch.
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(target))
+
+    temp_dir: Path | None = None
+    if existing is None or stat.S_ISREG(existing.st_mode):
+        try:
+            temp_dir = Path(
+                tempfile.mkdtemp(prefix=f".{target.name}.flat-pack-", dir=target.parent)
+            )
+        except OSError:
+            temp_dir = None  # e.g. a read-only directory holding a writable file
+
+    if temp_dir is None:
+        try:
+            yield target
+        except BaseException:
+            remove_failed_output(target)
+            raise
+        return
+
+    if staging_dirs is not None:
+        staging_dirs.append(temp_dir)
+    # Same name in a private directory, so gzip records the real file name.
+    temp_path = temp_dir / target.name
+    try:
+        yield temp_path
+        if existing is not None:
+            os.chmod(temp_path, stat.S_IMODE(existing.st_mode))
+        os.replace(temp_path, target)
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 def spool_dir_for(output_path: Path) -> Path | None:
@@ -1017,8 +1124,9 @@ def build_archive(
     reported on stderr, or rejected with ``fail_on_secrets``.
     ``include_patterns`` keeps only matching paths (``exclude_patterns`` still
     applies), and ``subdir`` restricts packing to one directory while keeping
-    root-relative archive paths. If packing fails, the partially written
-    archive is removed.
+    root-relative archive paths. The archive is written to a staging file and
+    renamed into place when complete, so if packing fails an existing file at
+    ``output_path`` is left untouched.
 
     Leaving ``text_encoding`` (``"base64"``) or ``respect_gitignore`` (``False``)
     unset is deprecated: their defaults change to ``"auto"`` and ``True`` in 1.0.
@@ -1077,7 +1185,9 @@ def build_archive(
     byte_count = 0
 
     # Validate the selection before touching the output, so a rejected
-    # command never truncates or removes an existing file.
+    # command never truncates or removes an existing file. The walk itself is
+    # lazy: it skips the staging directory atomic_output adds to this list.
+    staging_dirs: list[Path] = []
     paths = select_paths(
         root,
         output_path,
@@ -1087,6 +1197,7 @@ def build_archive(
         respect_gitignore=respect_gitignore,
         include_patterns=include_patterns,
         subdir=subdir,
+        staging_dirs=staging_dirs,
     )
 
     # Find the first selected path before opening, so "--include matched
@@ -1098,11 +1209,12 @@ def build_archive(
         paths = itertools.chain([first], paths)
     spool_dir = spool_dir_for(output_path)
 
-    # Open next: if opening fails (e.g. an existing read-only file), there is
-    # nothing of ours to clean up and the existing file must be left alone.
-    handle = open_archive_for_write(output_path, compression=compression)
-    try:
-        with handle:
+    # Write to a staging file that replaces the output only once complete, so
+    # a failed or interrupted pack leaves an existing archive untouched.
+    # Chosen from the path asked for, not a symlink's target or the staging file.
+    compression = resolve_compression(output_path, compression)
+    with atomic_output(output_path, staging_dirs) as write_path:
+        with open_archive_for_write(write_path, compression=compression) as handle:
             emit_json_line(handle, header)
 
             for path in paths:
@@ -1151,14 +1263,11 @@ def build_archive(
                     "bytes": byte_count,
                 },
             )
-    except BaseException:
-        remove_failed_output(output_path)
-        raise
 
     return entry_count, file_count
 
 
-def main() -> int:
+def _main() -> int:
     args = parse_args()
     temp_dir: str | None = None
     try:
@@ -1221,6 +1330,10 @@ def main() -> int:
 
     print(f"wrote {output_path} ({entries} entries, {files} files)")
     return 0
+
+
+def main() -> int:
+    return run_main(_main)
 
 
 if __name__ == "__main__":
