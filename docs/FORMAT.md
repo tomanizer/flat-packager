@@ -41,7 +41,7 @@ are processed in order, in a single pass.
 | `type`         | string  | yes      | Always `"repo-flat-archive"`. |
 | `version`      | integer | yes      | `1` or `2`. Readers MUST reject other values. |
 | `created_at`   | string  | no       | ISO 8601 UTC timestamp of packing. |
-| `source`       | string  | no       | The source argument given to `flat-pack` (a path, a URL, or `gh:owner/repo`; before 0.6.1 also a bare `owner/repo`). |
+| `source`       | string  | no       | The source argument given to `flat-pack` (a path, a URL, or `gh:owner/repo`; before 0.7.0 also a bare `owner/repo`). |
 | `root_name`    | string  | no       | Name of the packed directory (the repository name for remote sources). |
 | `tracked_only` | boolean | no       | Whether only git-tracked files were packed. |
 | `format`       | string  | no       | `"inline-jsonl"` (v1) or `"chunked-jsonl"` (v2). |

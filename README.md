@@ -49,7 +49,7 @@ python3 unpack_repo.py --help
 
 ## Upgrading
 
-### GitHub shorthand needs `gh:` (0.6.1)
+### GitHub shorthand needs `gh:` (0.7.0)
 
 `flat-pack owner/repo out.txt` used to clone `https://github.com/owner/repo`
 whenever no local path `owner/repo` existed, so a mistyped local path was sent
