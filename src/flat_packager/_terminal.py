@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import sys
 from collections.abc import Callable
 
@@ -31,14 +32,37 @@ def _escape(char: str) -> str:
     return f"\\U{code:08x}"
 
 
+def warn(message: str) -> None:
+    print(f"warning: {printable(message)}", file=sys.stderr)
+
+
 def print_error(exc: BaseException) -> None:
     print(f"error: {printable(exc)}", file=sys.stderr)
 
 
-def run_main(main: Callable[[], int]) -> int:
-    """Run a command's ``main``, turning Ctrl-C into a short message and exit 130."""
-    try:
-        return main()
-    except KeyboardInterrupt:
-        print("interrupted", file=sys.stderr)
-        return EXIT_INTERRUPTED
+def human_size(size: int) -> str:
+    value = float(size)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if value < 1024 or unit == "TiB":
+            return f"{size} B" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def run_main(main: Callable[[], int]) -> Callable[[], int]:
+    """Decorate a command's ``main``: an ``OSError`` or ``ValueError`` becomes
+    an ``error:`` line and exit status 1, and Ctrl-C becomes ``interrupted``
+    and exit status 130, instead of a traceback."""
+
+    @functools.wraps(main)
+    def wrapper() -> int:
+        try:
+            return main()
+        except KeyboardInterrupt:
+            print("interrupted", file=sys.stderr)
+            return EXIT_INTERRUPTED
+        except (OSError, ValueError) as exc:
+            print_error(exc)
+            return 1
+
+    return wrapper

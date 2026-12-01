@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from ._terminal import print_error, printable, run_main
+from ._terminal import human_size, printable, run_main
 from .archive import detect_archive_compression
 from .unpack import ArchiveManifest, _load_and_validate_archive
 
@@ -27,18 +27,6 @@ def parse_args() -> argparse.Namespace:
         help="Number of largest files and symlinks to display.",
     )
     return parser.parse_args()
-
-
-def human_size(size: int) -> str:
-    units = ("B", "KiB", "MiB", "GiB", "TiB")
-    value = float(size)
-    for unit in units:
-        if value < 1024 or unit == units[-1]:
-            if unit == "B":
-                return f"{int(value)} {unit}"
-            return f"{value:.1f} {unit}"
-        value /= 1024
-    return f"{size} B"
 
 
 def file_records(manifest: ArchiveManifest) -> list[dict[str, Any]]:
@@ -120,15 +108,11 @@ def print_text(data: dict[str, Any], limit: int) -> None:
             print(f"  {printable(record['path'])} -> {printable(record['target'])}")
 
 
-def _main() -> int:
+@run_main
+def main() -> int:
     args = parse_args()
     archive_path = Path(args.archive).expanduser().resolve()
-
-    try:
-        manifest = _load_and_validate_archive(archive_path)
-    except (OSError, ValueError) as exc:
-        print_error(exc)
-        return 1
+    manifest = _load_and_validate_archive(archive_path)
 
     data = inspect_data(archive_path, manifest)
     limit = max(args.limit, 0)
@@ -139,10 +123,6 @@ def _main() -> int:
     else:
         print_text(data, limit)
     return 0
-
-
-def main() -> int:
-    return run_main(_main)
 
 
 if __name__ == "__main__":

@@ -3,22 +3,19 @@
 from __future__ import annotations
 
 import argparse
-import base64
-import binascii
 import hashlib
 import os
 import shutil
 import stat
-import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from ._deprecation import warn_positional
-from ._terminal import print_error, run_main
+from ._terminal import run_main, warn
 from .archive import ARCHIVE_KIND, SUPPORTED_ARCHIVE_VERSIONS, read_json_lines
-from .content import file_content_bytes, validate_inline_file_record
+from .content import decode_base64, validate_inline_file_record
 
 ArchiveRecord = tuple[int, dict[str, Any]]
 
@@ -251,15 +248,6 @@ def mode_from_record(
     return mode & (ALL_MODE_BITS if preserve_special_bits else PERMISSION_BITS)
 
 
-def decode_base64(path: str, content: Any) -> bytes:
-    if not isinstance(content, str):
-        raise ValueError(f"{path}: content must be a base64 string")
-    try:
-        return base64.b64decode(content.encode("ascii"), validate=True)
-    except (UnicodeEncodeError, binascii.Error) as exc:
-        raise ValueError(f"{path}: invalid base64 content") from exc
-
-
 def process_inline_file(
     record: dict[str, Any],
     write_root: Path | None,
@@ -267,13 +255,12 @@ def process_inline_file(
 ) -> int:
     path = record_path(record)
     validate_mode(record)
-    expected_size = validate_inline_file_record(record)
-    content = file_content_bytes(path, record)
+    content = validate_inline_file_record(record)
 
     if write_root is not None:
         write_new_file(write_root, path, content, mode_from_record(record, preserve_special_bits))
 
-    return expected_size
+    return len(content)
 
 
 def process_file_v1(
@@ -646,10 +633,8 @@ def replace_output_with_staging(staging_dir: Path, output_dir: Path, overwrite: 
                 else:
                     backup_dir.unlink()
             except OSError as exc:
-                print(
-                    f"warning: could not delete the previous {output_dir.name}, "
-                    f"left at {backup_dir}: {exc}",
-                    file=sys.stderr,
+                warn(
+                    f"could not delete the previous {output_dir.name}, left at {backup_dir}: {exc}"
                 )
 
 
@@ -732,31 +717,21 @@ def restore_archive(
     return manifest.entries, manifest.files
 
 
-def _main() -> int:
+@run_main
+def main() -> int:
     args = parse_args()
-    archive_path = Path(args.archive).expanduser().resolve()
-    output_dir = absolute_path(Path(args.output_dir))
-
-    try:
-        entries, files = restore_archive(
-            archive_path=archive_path,
-            output_dir=output_dir,
-            overwrite=args.overwrite,
-            verify_only=args.verify_only,
-            no_symlinks=args.no_symlinks,
-            preserve_special_bits=args.preserve_special_bits,
-        )
-    except (OSError, ValueError, FileExistsError) as exc:
-        print_error(exc)
-        return 1
+    entries, files = restore_archive(
+        archive_path=Path(args.archive).expanduser().resolve(),
+        output_dir=absolute_path(Path(args.output_dir)),
+        overwrite=args.overwrite,
+        verify_only=args.verify_only,
+        no_symlinks=args.no_symlinks,
+        preserve_special_bits=args.preserve_special_bits,
+    )
 
     action = "verified" if args.verify_only else "restored"
     print(f"{action} {entries} entries ({files} files)")
     return 0
-
-
-def main() -> int:
-    return run_main(_main)
 
 
 if __name__ == "__main__":

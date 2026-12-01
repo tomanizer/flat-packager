@@ -1089,7 +1089,7 @@ class FailedOutputTests(PackTestCase):
 
 
 class OutputHandlingTests(PackTestCase):
-    def test_chunk_spool_lives_next_to_the_output(self) -> None:
+    def test_chunk_spool_lives_in_the_output_staging_directory(self) -> None:
         import tempfile as tempfile_module
 
         (self.source / "big.bin").write_bytes(b"\x00" * 5000)
@@ -1102,7 +1102,11 @@ class OutputHandlingTests(PackTestCase):
 
         with patch("flat_packager.pack.tempfile.SpooledTemporaryFile", side_effect=spy):
             pack(self.source, self.archive, chunk_size=1024)
-        self.assertEqual(dirs, [str(self.archive.parent)])
+        # Next to the output (same file system), in the staging directory.
+        self.assertEqual(len(dirs), 1)
+        spool_dir = Path(str(dirs[0]))
+        self.assertTrue(spool_dir.name.startswith(".out.flat.txt.flat-pack-"), spool_dir)
+        self.assertTrue(os.path.samefile(spool_dir.parent, self.archive.parent))
 
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root ignores file modes")
     def test_unwritable_existing_output_is_left_alone(self) -> None:
@@ -1265,6 +1269,29 @@ class AtomicOutputTests(PackTestCase):
         self.assertTrue(data[3] & 0x08, "FNAME flag")
         self.assertEqual(data[10 : data.index(b"\0", 10)], b"out.flat.txt")
         self.assertIn("a.txt", archive_paths(output))
+
+
+class JsonLineTests(unittest.TestCase):
+    def test_line_with_base64_content_matches_plain_encoding(self) -> None:
+        from flat_packager.archive import encode_json_line, encode_json_line_with_content
+
+        b64 = "AAECAwQF+/8="
+        for payload in (
+            {"type": "chunk", "path": "a/b c.bin", "index": 3, "size": 6, "sha256": "ab"},
+            {
+                "type": "file",
+                "path": "x\u00e9\n",
+                "mode": 420,
+                "size": 6,
+                "sha256": "ab",
+                "encoding": "base64",
+            },
+        ):
+            with self.subTest(payload=payload["type"]):
+                self.assertEqual(
+                    encode_json_line_with_content(payload, b64),
+                    encode_json_line({**payload, "content": b64}),
+                )
 
 
 if __name__ == "__main__":

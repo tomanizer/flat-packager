@@ -5,6 +5,8 @@ from __future__ import annotations
 from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 
+from ._terminal import warn
+
 SECRET_NAME_PATTERNS = (
     ".env",
     ".env.*",
@@ -37,3 +39,15 @@ def looks_like_secret(rel_path: str) -> bool:
     if lowered.endswith(SAFE_SUFFIXES):
         return False
     return any(fnmatchcase(lowered, pattern) for pattern in SECRET_NAME_PATTERNS)
+
+
+def check_secret(rel_path: str, fail_on_secrets: bool) -> None:
+    """Warn about packing a likely secret file, or refuse with ``fail_on_secrets``."""
+    if not looks_like_secret(rel_path):
+        return
+    if fail_on_secrets:
+        raise ValueError(
+            f"refusing to pack likely secret file: {rel_path} "
+            "(exclude it with --exclude, or drop --fail-on-secrets)"
+        )
+    warn(f"packing likely secret file: {rel_path}")
