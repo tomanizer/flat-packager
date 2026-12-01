@@ -2,16 +2,17 @@
 
 All notable changes to this project are documented in this file.
 
-## Unreleased
+## [0.5.2] - 2026-12-01
 
 ### Security
 
-- **Fixed a path traversal in `flat-unpack` on Windows.** Confirmed in 0.5.1;
-  earlier versions use the same path validation and are believed affected. Archive paths containing a drive-relative component such as
-  `D:file` (or `sub/D:file`) were joined as a path on another drive, so a
-  crafted archive could write files outside the output directory, into the
-  current directory of that drive. Reproduced on a Windows CI runner. Linux
-  and macOS are not affected.
+- **Fixed a path traversal in `flat-unpack` on Windows.** Archive paths
+  containing a drive-relative component such as `D:file` (or `sub/D:file`)
+  were joined as a path on another drive, so a crafted archive could write
+  files outside the output directory, into the current directory of that
+  drive. Reproduced on a Windows CI runner with
+  0.5.1; earlier versions use the same path validation and are believed
+  affected. Linux and macOS are not affected.
 - On Windows, restores now reject path components containing `:` or other
   characters Windows forbids, reserved device names (`NUL`, `aux.py`, `COM1`,
   ...), and names ending in a dot or space. Previously `file:stream` was
