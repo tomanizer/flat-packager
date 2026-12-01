@@ -35,11 +35,18 @@ OUTSIDE = "__OUTSIDE__"  # replaced with the absolute path of the outside dir
 
 if st is not None:
     settings.register_profile(
-        "default", max_examples=500, deadline=None, database=None,
+        "default",
+        max_examples=500,
+        deadline=None,
+        database=None,
         suppress_health_check=[HealthCheck.too_slow],
     )
     settings.register_profile(
-        "ci", max_examples=1000, deadline=None, database=None, derandomize=True,
+        "ci",
+        max_examples=1000,
+        deadline=None,
+        database=None,
+        derandomize=True,
         suppress_health_check=[HealthCheck.too_slow],
     )
     settings.load_profile("ci" if os.environ.get("CI") else "default")
@@ -53,8 +60,19 @@ if st is not None:
     )
     paths = st.one_of(valid_paths, valid_paths, valid_paths, valid_paths, invalid_paths)
     targets = st.sampled_from(
-        [OUTSIDE, OUTSIDE, OUTSIDE + "/a", "../outside", "../outside", "../../outside",
-         "..", ".", "a", "/", "link"]
+        [
+            OUTSIDE,
+            OUTSIDE,
+            OUTSIDE + "/a",
+            "../outside",
+            "../outside",
+            "../../outside",
+            "..",
+            ".",
+            "a",
+            "/",
+            "link",
+        ]
     )
     contents = st.binary(max_size=8)
 
@@ -146,9 +164,15 @@ class RestoreFuzzTests(unittest.TestCase):
         @example(
             [
                 {"type": "symlink", "path": "Link", "mode": 0o777, "target": OUTSIDE},
-                {"type": "file", "path": "link/owned", "mode": 0o644, "size": 0,
-                 "sha256": hashlib.sha256(b"").hexdigest(), "encoding": "base64",
-                 "content": ""},
+                {
+                    "type": "file",
+                    "path": "link/owned",
+                    "mode": 0o644,
+                    "size": 0,
+                    "sha256": hashlib.sha256(b"").hexdigest(),
+                    "encoding": "base64",
+                    "content": "",
+                },
             ],
             False,
         )

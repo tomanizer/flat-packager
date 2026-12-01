@@ -264,9 +264,7 @@ def write_file_body(
             raise changed_while_packing(rel)
         ensure_unchanged(fd, before, rel)
         reason = (
-            f"text, larger than {human_size(max_inline_text_bytes)}"
-            if kind == "text"
-            else "binary"
+            f"text, larger than {human_size(max_inline_text_bytes)}" if kind == "text" else "binary"
         )
         return (
             f"- {code_span(rel)}: {reason}, {expected} bytes, sha256 `{digest.hexdigest()}`",
@@ -296,9 +294,7 @@ def build_markdown(
     """Write a one-way Markdown export of ``root``; return (entries, files)."""
     from . import __version__
 
-    include_patterns, subdir = normalise_selection(
-        root, exclude_patterns, include_patterns, subdir
-    )
+    include_patterns, subdir = normalise_selection(root, exclude_patterns, include_patterns, subdir)
     if max_inline_text_bytes < 0:
         raise ValueError("max_inline_text_bytes must not be negative")
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -381,9 +377,7 @@ def build_markdown(
                     "left out of Markdown exports. Use `--no-default-excludes` to "
                     "include them.\n\n"
                 )
-                handle.write(
-                    "\n".join(f"- {code_span(rel)}" for rel in sorted(skipped)) + "\n"
-                )
+                handle.write("\n".join(f"- {code_span(rel)}" for rel in sorted(skipped)) + "\n")
     except BaseException:
         remove_failed_output(output_path)
         raise

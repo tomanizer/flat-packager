@@ -224,9 +224,7 @@ def process_inline_file(
     content = file_content_bytes(path, record)
 
     if write_root is not None:
-        write_new_file(
-            write_root, path, content, mode_from_record(record, preserve_special_bits)
-        )
+        write_new_file(write_root, path, content, mode_from_record(record, preserve_special_bits))
 
     return expected_size
 
@@ -294,9 +292,7 @@ def process_chunk_record(
 
     path = record_path(record)
     if path != active.path:
-        raise ValueError(
-            f"chunk path {path!r} does not match open file {active.path!r}"
-        )
+        raise ValueError(f"chunk path {path!r} does not match open file {active.path!r}")
     index = record.get("index")
     if index != active.seen_chunks:
         raise ValueError(f"{path}: chunk index mismatch, expected {active.seen_chunks}")
@@ -492,9 +488,7 @@ def process_archive(
                     record_implied_dirs(path, implied_dirs)
 
                     if record_type == "dir":
-                        process_dir_record(
-                            record, write_root, dir_modes, preserve_special_bits
-                        )
+                        process_dir_record(record, write_root, dir_modes, preserve_special_bits)
                         dirs += 1
                     elif record_type == "file":
                         encoding = record.get("encoding")
@@ -508,9 +502,7 @@ def process_archive(
                             )
                             bytes_count += int(record["size"])
                         else:
-                            raise ValueError(
-                                f"{path}: unsupported file encoding {encoding!r}"
-                            )
+                            raise ValueError(f"{path}: unsupported file encoding {encoding!r}")
                         files += 1
                     else:
                         process_symlink_record(record, write_root, no_symlinks)
@@ -545,9 +537,7 @@ def process_archive(
             active_file.handle.close()
 
     if write_root is not None:
-        for dir_path, mode in sorted(
-            dir_modes, key=lambda item: len(item[0].parts), reverse=True
-        ):
+        for dir_path, mode in sorted(dir_modes, key=lambda item: len(item[0].parts), reverse=True):
             os.chmod(dir_path, mode)
 
     return ArchiveManifest(
@@ -573,9 +563,7 @@ def ensure_output_replaceable(output_dir: Path, overwrite: bool) -> None:
     if output_dir.is_dir() and not output_dir.is_symlink():
         is_non_empty = any(output_dir.iterdir())
         if is_non_empty and not overwrite:
-            raise FileExistsError(
-                f"output directory is not empty; use --overwrite: {output_dir}"
-            )
+            raise FileExistsError(f"output directory is not empty; use --overwrite: {output_dir}")
         return
     if not overwrite:
         raise FileExistsError(f"output path exists; use --overwrite: {output_dir}")
