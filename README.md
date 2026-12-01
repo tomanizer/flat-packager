@@ -49,6 +49,13 @@ python3 unpack_repo.py --help
 
 ## Upgrading
 
+### GitHub shorthand needs `gh:` (0.6.1)
+
+`flat-pack owner/repo out.txt` used to clone `https://github.com/owner/repo`
+whenever no local path `owner/repo` existed, so a mistyped local path was sent
+to GitHub. Write `flat-pack gh:owner/repo out.txt` instead. A bare `owner/repo`
+that does not exist locally is now an error that suggests the `gh:` form.
+
 ### Python API changes coming in 1.0
 
 The `flat-pack`, `flat-unpack`, `flat-inspect` and `flat-verify` commands are
@@ -95,20 +102,26 @@ Pack a local repository:
 flat-pack /path/to/repo repo.flat.txt
 ```
 
-Pack a public GitHub repository by shorthand or Git URL:
+Pack a GitHub repository with the `gh:` prefix, or any repository by Git URL:
 
 ```bash
-flat-pack owner/repo repo.flat.txt
+flat-pack gh:owner/repo repo.flat.txt
 flat-pack https://github.com/owner/repo.git repo.flat.txt
 ```
+
+A bare `owner/repo` is always treated as a local path. If it doesn't exist,
+`flat-pack` stops and suggests `gh:owner/repo` rather than guessing, so a
+mistyped local path is never sent to GitHub. Clones run with
+`GIT_TERMINAL_PROMPT=0`: if git needs a username or password it fails instead
+of waiting for input (credential helpers and SSH keys still work).
 
 Remote repositories are cloned with `--depth 1` by default. You can select a
 branch or tag, include submodules, or request a full clone:
 
 ```bash
-flat-pack owner/repo repo.flat.txt --branch main
-flat-pack owner/repo repo.flat.txt --recurse-submodules
-flat-pack owner/repo repo.flat.txt --no-shallow
+flat-pack gh:owner/repo repo.flat.txt --branch main
+flat-pack gh:owner/repo repo.flat.txt --recurse-submodules
+flat-pack gh:owner/repo repo.flat.txt --no-shallow
 ```
 
 By default, `flat-pack` packs every file and directory under the source except
@@ -130,8 +143,15 @@ flat-pack /path/to/repo repo.flat.txt --no-gitignore
 credentials, such as `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `.npmrc`,
 `.pypirc`, `.netrc` or `credentials*.json`. Templates (`.env.example`) and
 public keys (`*.pub`) don't trigger the warning. Use `--fail-on-secrets`, for
-example in CI, to make this an error. If packing fails, the partially written
-archive is removed.
+example in CI, to make this an error.
+
+The archive is written to a temporary file next to the output and renamed into
+place only when it is complete, so if packing fails or is interrupted, an
+existing archive at that path is left unchanged. (Outputs that are not regular
+files, such as `/dev/null`, and outputs in a directory you cannot write to are
+written directly.) A directory that cannot be read stops the pack with an
+error rather than being left out silently; fix its permissions or leave it out
+with `--exclude`.
 
 To include only tracked git files:
 
@@ -168,7 +188,7 @@ recreates the familiar layout:
 
 ```bash
 flat-pack /path/to/repo src.flat.txt --subdir src/mypkg
-flat-pack owner/repo py.flat.txt --include "**/*.py" --include README.md
+flat-pack gh:owner/repo py.flat.txt --include "**/*.py" --include README.md
 flat-pack /path/to/repo docs.flat.txt --subdir docs --include "*.md" --exclude drafts
 ```
 
@@ -189,7 +209,7 @@ an LLM as context:
 
 ```bash
 flat-pack /path/to/repo repo.md --output-format markdown
-flat-pack owner/repo repo.md --output-format markdown --subdir src --include "*.py"
+flat-pack gh:owner/repo repo.md --output-format markdown --subdir src --include "*.py"
 ```
 
 The document contains:
@@ -287,6 +307,11 @@ If the output directory already contains files:
 flat-unpack repo.flat.txt restored-repo --overwrite
 ```
 
+`--overwrite` replaces the directory: its current contents are deleted, not
+merged with the archive. To guard against costly mistakes, it refuses to
+replace your home directory, the current directory, any directory containing
+either of them, and a directory that contains the archive being restored.
+
 Restores are staged in a temporary sibling directory and moved into place only
 after the full archive validates and writes successfully. If validation fails,
 the existing output directory is left unchanged.
@@ -319,7 +344,9 @@ flat-inspect repo.flat.txt --limit 20
 
 Inspection validates the archive first, then reports version, compression,
 source metadata, entry counts, total file bytes, chunk count, largest files, and
-symlinks.
+symlinks. Paths, symlink targets and header fields come from the archive, so in
+text output any control characters in them are shown escaped (for example
+`\x1b`) rather than sent to the terminal. `--json` output holds the exact values.
 
 ## Safety Model
 

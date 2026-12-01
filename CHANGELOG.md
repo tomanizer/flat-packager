@@ -2,6 +2,53 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- **`flat-pack` needs `gh:owner/repo` to clone from GitHub.** A bare
+  `owner/repo` that does not exist locally used to be cloned from GitHub, so a
+  mistyped local path such as `src/typo` was sent there as a repository name.
+  It is now an error that suggests `gh:owner/repo`. Git URLs are unchanged.
+- `flat-pack` clones with `GIT_TERMINAL_PROMPT=0`, so git fails instead of
+  waiting for a username or password; it also passes `--` before the URL.
+- `flat-unpack --overwrite` refuses to replace your home directory, the current
+  directory, a directory containing either, or a directory containing the
+  archive being restored. Its help now says the old contents are deleted, not
+  merged.
+
+### Fixed
+
+- A directory that cannot be read no longer disappears from the archive, with
+  everything in it, while the pack reports success. Packing (JSONL and
+  Markdown) now stops with an error naming the directory.
+- A failed or interrupted pack no longer destroys an existing archive at the
+  output path. Archives and Markdown exports are written to a temporary file
+  in a staging directory next to the output and renamed into place when
+  complete. An existing output keeps its permissions; a symlinked output is
+  written through. `/dev/null`, FIFOs and outputs in unwritable directories
+  are still written directly.
+- A truncated or corrupt gzip archive is reported as a clean error by
+  `flat-unpack`, `flat-verify`, `flat-inspect` and the Python API
+  (`ValueError`) instead of an `EOFError` or `zlib.error` traceback.
+- Ctrl-C in any command prints `interrupted` and exits with status 130 instead
+  of a traceback. An interrupted `flat-unpack --overwrite` puts the previous
+  output back.
+- A successful `flat-unpack --overwrite` whose previous output cannot be fully
+  deleted (for example, it held a read-only directory) now succeeds with a
+  warning naming where the old copy was left, instead of exiting with an error.
+- `flat-inspect` text output and the error messages of `flat-unpack`,
+  `flat-verify` and `flat-inspect` escape control characters from the archive
+  (paths, symlink targets, header fields), so a hostile archive cannot send
+  escape sequences to the terminal.
+
+### Tests
+
+- Restore and verify error paths now have tests: missing end record, data after
+  end, each end-count mismatch, chunk index, size and sha256 mismatches, an
+  unknown record type, orphan and incomplete chunk streams, and more. Each test
+  also checks that nothing was restored and no staging directory was left.
+
 ## [0.6.0] - 2026-12-01
 
 ### Deprecated

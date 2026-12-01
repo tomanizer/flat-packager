@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import argparse
-import sys
 from pathlib import Path
 
+from ._terminal import print_error, run_main
 from .archive import detect_archive_compression
 from .unpack import _load_and_validate_archive
 
@@ -16,14 +16,14 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def main() -> int:
+def _main() -> int:
     args = parse_args()
     archive_path = Path(args.archive).expanduser().resolve()
 
     try:
         manifest = _load_and_validate_archive(archive_path)
     except (OSError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print_error(exc)
         return 1
 
     compression = detect_archive_compression(archive_path)
@@ -35,6 +35,10 @@ def main() -> int:
         f"{manifest.bytes} bytes, version {manifest.version}, {compression})"
     )
     return 0
+
+
+def main() -> int:
+    return run_main(_main)
 
 
 if __name__ == "__main__":

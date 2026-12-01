@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from ._deprecation import warn_positional
+from ._terminal import print_error, run_main
 from .archive import ARCHIVE_KIND, SUPPORTED_ARCHIVE_VERSIONS, read_json_lines
 from .content import file_content_bytes, validate_inline_file_record
 
@@ -69,7 +70,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--overwrite",
         action="store_true",
-        help="Allow replacing an existing output directory.",
+        help=(
+            "Replace an existing output directory. Its current contents are "
+            "deleted, not merged. Refused for your home directory, the current "
+            "directory (or one containing it) and a directory containing the archive."
+        ),
     )
     parser.add_argument(
         "--verify-only",
@@ -627,16 +632,52 @@ def replace_output_with_staging(staging_dir: Path, output_dir: Path, overwrite: 
 
     try:
         staging_dir.rename(output_dir)
-    except Exception:
+    except BaseException:
         if backup_dir is not None and path_exists(backup_dir) and not path_exists(output_dir):
             backup_dir.rename(output_dir)
         raise
     else:
         if backup_dir is not None and path_exists(backup_dir):
-            if backup_dir.is_dir() and not backup_dir.is_symlink():
-                shutil.rmtree(backup_dir)
-            else:
-                backup_dir.unlink()
+            # The restore itself has succeeded; failing to delete the old copy
+            # (e.g. a read-only directory in it) must not report it as failed.
+            try:
+                if backup_dir.is_dir() and not backup_dir.is_symlink():
+                    shutil.rmtree(backup_dir)
+                else:
+                    backup_dir.unlink()
+            except OSError as exc:
+                print(
+                    f"warning: could not delete the previous {output_dir.name}, "
+                    f"left at {backup_dir}: {exc}",
+                    file=sys.stderr,
+                )
+
+
+def contains(directory: Path, path: Path) -> bool:
+    return path == directory or directory in path.parents
+
+
+def refuse_dangerous_overwrite(output_dir: Path, archive_path: Path) -> None:
+    """Refuse to replace a directory whose deletion would be a disaster.
+
+    ``--overwrite`` deletes the existing output directory, so it must not be
+    the home directory (or above it), the working directory (or above it), or
+    a directory holding the archive being restored. A symlink is exempt: only
+    the link is replaced, never what it points to.
+    """
+    if not path_exists(output_dir) or output_dir.is_symlink():
+        return
+    real = output_dir.resolve()
+    reasons = []
+    try:
+        reasons.append((Path.home().resolve(), "it is your home directory or contains it"))
+    except RuntimeError:  # no home directory can be determined
+        pass
+    reasons.append((Path.cwd().resolve(), "it is the current directory or contains it"))
+    reasons.append((archive_path.resolve(), "it contains the archive being restored"))
+    for protected, reason in reasons:
+        if contains(real, protected):
+            raise ValueError(f"refusing to overwrite {output_dir}: {reason}")
 
 
 @warn_positional(2)
@@ -656,6 +697,8 @@ def restore_archive(
     if output_dir.parent == output_dir:
         raise ValueError(f"refusing to restore directly to filesystem root: {output_dir}")
 
+    if overwrite:
+        refuse_dangerous_overwrite(output_dir, archive_path)
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     ensure_output_replaceable(output_dir, overwrite)
 
@@ -679,7 +722,7 @@ def restore_archive(
     return manifest.entries, manifest.files
 
 
-def main() -> int:
+def _main() -> int:
     args = parse_args()
     archive_path = Path(args.archive).expanduser().resolve()
     output_dir = absolute_path(Path(args.output_dir))
@@ -694,12 +737,16 @@ def main() -> int:
             preserve_special_bits=args.preserve_special_bits,
         )
     except (OSError, ValueError, FileExistsError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print_error(exc)
         return 1
 
     action = "verified" if args.verify_only else "restored"
     print(f"{action} {entries} entries ({files} files)")
     return 0
+
+
+def main() -> int:
+    return run_main(_main)
 
 
 if __name__ == "__main__":

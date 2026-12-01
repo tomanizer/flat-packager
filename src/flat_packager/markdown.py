@@ -21,12 +21,12 @@ from typing import TextIO
 from .archive import MARKDOWN_MARKER, open_archive_for_write
 from .pack import (
     DEFAULT_MAX_INLINE_TEXT_BYTES,
+    atomic_output,
     changed_while_packing,
     ensure_unchanged,
     normalise_selection,
     open_source_file,
     read_up_to,
-    remove_failed_output,
     safe_relative_path,
     select_paths,
     validate_regular_file,
@@ -336,11 +336,10 @@ def build_markdown(
     if include_patterns and not entries:
         raise ValueError(f"--include patterns matched nothing: {include_patterns}")
 
-    # Open next: if opening fails (e.g. an existing read-only file), there is
-    # nothing of ours to clean up and the existing file must be left alone.
-    handle = open_archive_for_write(output_path, compression=compression)
-    try:
-        with handle:
+    # Write to a staging file that replaces the output only once complete, so
+    # a failed or interrupted export leaves an existing file untouched.
+    with atomic_output(output_path) as write_path:
+        with open_archive_for_write(write_path, compression=compression) as handle:
             files = [entry for entry in entries if entry.kind == "file"]
             handle.write(f"{MARKDOWN_MARKER}: one-way, cannot be restored with flat-unpack -->\n")
             handle.write(f"# {root.name}\n\n")
@@ -378,8 +377,5 @@ def build_markdown(
                     "include them.\n\n"
                 )
                 handle.write("\n".join(f"- {code_span(rel)}" for rel in sorted(skipped)) + "\n")
-    except BaseException:
-        remove_failed_output(output_path)
-        raise
 
     return len(entries), len(files)
