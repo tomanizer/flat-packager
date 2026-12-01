@@ -398,6 +398,7 @@ class RoundTripTests(unittest.TestCase):
             self.assertEqual((output / "link" / "owned.txt").read_bytes(), b"owned\n")
         self.assertEqual(list(outside.iterdir()), [])
 
+    @unittest.skipIf(os.name == "nt", "Windows has no POSIX permission bits")
     def test_special_mode_bits_are_stripped_by_default(self) -> None:
         archive = self.work_dir / "archive.flat.txt"
         output = self.work_dir / "output"

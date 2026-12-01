@@ -65,6 +65,14 @@ It MUST:
 Writers only emit paths that are valid UTF-8, and refuse other file names at
 pack time. Each path MUST appear in at most one entry record.
 
+When restoring **on Windows**, each segment must additionally be a valid
+Windows file name: no `<>:"|?*` or control characters (`:` would form a
+drive-relative path such as `D:x` or an NTFS alternate data stream), no
+trailing `.` or space, and no reserved device name (`CON`, `PRN`, `AUX`,
+`NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, `CONIN$`, `CONOUT$`, also with an
+extension such as `nul.txt`). Such paths are valid archive content and
+restore on other platforms; Windows readers reject them.
+
 ## 4. Entry records
 
 Common fields:

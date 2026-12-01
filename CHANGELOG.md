@@ -2,6 +2,29 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Security
+
+- **Fixed a path traversal in `flat-unpack` on Windows.** Confirmed in 0.5.1;
+  earlier versions use the same path validation and are believed affected. Archive paths containing a drive-relative component such as
+  `D:file` (or `sub/D:file`) were joined as a path on another drive, so a
+  crafted archive could write files outside the output directory, into the
+  current directory of that drive. Reproduced on a Windows CI runner. Linux
+  and macOS are not affected.
+- On Windows, restores now reject path components containing `:` or other
+  characters Windows forbids, reserved device names (`NUL`, `aux.py`, `COM1`,
+  ...), and names ending in a dot or space. Previously `file:stream` was
+  written as a hidden NTFS alternate data stream and `name.` was silently
+  restored as `name`.
+- On all platforms, each path component is now only joined if the result
+  stays inside its parent directory, as a second layer of defence.
+
+### Added
+
+- Windows CI job (`windows-latest`, Python 3.12) and Windows restore safety
+  tests.
+
 ## [0.5.1] - 2026-12-01
 
 ### Fixed
