@@ -83,6 +83,7 @@ class DotfileArchiveTests(unittest.TestCase):
                 exclude_patterns=[],
                 max_file_bytes=None,
                 text_encoding="auto",
+                respect_gitignore=False,
             )
 
         encodings = {

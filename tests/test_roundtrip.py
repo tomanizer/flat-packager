@@ -90,6 +90,8 @@ class RoundTripTests(unittest.TestCase):
             include_git=False,
             exclude_patterns=[],
             max_file_bytes=None,
+            text_encoding="base64",
+            respect_gitignore=False,
         )
 
         restored_entries, restored_files = restore_archive(
@@ -127,6 +129,8 @@ class RoundTripTests(unittest.TestCase):
             exclude_patterns=[],
             max_file_bytes=None,
             chunk_size=4,
+            text_encoding="base64",
+            respect_gitignore=False,
         )
 
         records = [record for _line, record in read_json_lines(archive)]
@@ -164,6 +168,8 @@ class RoundTripTests(unittest.TestCase):
             max_file_bytes=None,
             chunk_size=3,
             compression="gzip",
+            text_encoding="base64",
+            respect_gitignore=False,
         )
 
         manifest = _load_and_validate_archive(archive)
@@ -198,6 +204,8 @@ class RoundTripTests(unittest.TestCase):
             include_git=False,
             exclude_patterns=[],
             max_file_bytes=None,
+            text_encoding="base64",
+            respect_gitignore=False,
         )
 
         entries, files = restore_archive(
@@ -515,6 +523,8 @@ class RoundTripTests(unittest.TestCase):
             include_git=False,
             exclude_patterns=[],
             max_file_bytes=None,
+            text_encoding="base64",
+            respect_gitignore=False,
         )
 
         with self.assertRaisesRegex(FileExistsError, "not empty"):
@@ -545,6 +555,8 @@ class RoundTripTests(unittest.TestCase):
             include_git=False,
             exclude_patterns=[],
             max_file_bytes=None,
+            text_encoding="base64",
+            respect_gitignore=False,
         )
 
         with patch.object(sys, "argv", ["flat-unpack", str(archive), str(output)]):
@@ -574,6 +586,8 @@ class RoundTripTests(unittest.TestCase):
             include_git=False,
             exclude_patterns=[],
             max_file_bytes=None,
+            text_encoding="base64",
+            respect_gitignore=False,
         )
 
         restore_archive(
@@ -647,6 +661,7 @@ class RoundTripTests(unittest.TestCase):
             exclude_patterns=[],
             max_file_bytes=None,
             text_encoding="auto",
+            respect_gitignore=False,
         )
 
         archive_text = archive.read_text(encoding="utf-8")

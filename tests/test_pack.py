@@ -62,6 +62,8 @@ def pack(root: Path, archive: Path, **kwargs) -> tuple[int, int]:
         "include_git": False,
         "exclude_patterns": [],
         "max_file_bytes": None,
+        "text_encoding": "base64",
+        "respect_gitignore": False,
     }
     options.update(kwargs)
     return build_archive(root=root, output_path=archive, **options)

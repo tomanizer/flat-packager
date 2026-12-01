@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ._deprecation import warn_positional
 from .archive import ARCHIVE_KIND, SUPPORTED_ARCHIVE_VERSIONS, read_json_lines
 from .content import file_content_bytes, validate_inline_file_record
 
@@ -638,12 +639,13 @@ def replace_output_with_staging(staging_dir: Path, output_dir: Path, overwrite: 
                 backup_dir.unlink()
 
 
+@warn_positional(2)
 def restore_archive(
     archive_path: Path,
     output_dir: Path,
-    overwrite: bool,
-    verify_only: bool,
-    no_symlinks: bool,
+    overwrite: bool = False,
+    verify_only: bool = False,
+    no_symlinks: bool = False,
     preserve_special_bits: bool = False,
 ) -> tuple[int, int]:
     if verify_only:
