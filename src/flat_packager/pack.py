@@ -239,7 +239,7 @@ def repo_name_from_source(source: str) -> str:
     return name
 
 
-def prepare_source(
+def _prepare_source(
     source: str,
     branch: str | None = None,
     recurse_submodules: bool = False,
@@ -1138,7 +1138,7 @@ def main() -> int:
     args = parse_args()
     temp_dir: str | None = None
     try:
-        root, temp_dir = prepare_source(
+        root, temp_dir = _prepare_source(
             args.source,
             branch=args.branch,
             recurse_submodules=args.recurse_submodules,

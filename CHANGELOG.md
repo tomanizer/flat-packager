@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Deprecated
+
+- `flat_packager.prepare_source`, `flat_packager.process_archive` and
+  `flat_packager.load_and_validate_archive` are internal. They are no longer
+  in `__all__`, still importable from `flat_packager` with a
+  `DeprecationWarning`, and will be removed in 1.0. The public API is
+  `build_archive`, `restore_archive`, `inspect_data`, `ArchiveManifest` and
+  `__version__`; submodules are internal.
+
+### Changed
+
+- `inspect_data(archive_path)` now loads and validates the archive itself; the
+  `manifest` argument is optional.
+
 ## [0.5.2] - 2026-12-01
 
 ### Security

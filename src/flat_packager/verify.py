@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from .archive import detect_archive_compression
-from .unpack import load_and_validate_archive
+from .unpack import _load_and_validate_archive
 
 
 def parse_args() -> argparse.Namespace:
@@ -21,7 +21,7 @@ def main() -> int:
     archive_path = Path(args.archive).expanduser().resolve()
 
     try:
-        manifest = load_and_validate_archive(archive_path)
+        manifest = _load_and_validate_archive(archive_path)
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

@@ -16,8 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from flat_packager.archive import ARCHIVE_KIND, emit_json_line, read_json_lines
 from flat_packager.inspect import inspect_data
-from flat_packager.pack import build_archive, prepare_source
-from flat_packager.unpack import load_and_validate_archive, restore_archive
+from flat_packager.pack import _prepare_source, build_archive
+from flat_packager.unpack import _load_and_validate_archive, restore_archive
 from flat_packager.unpack import main as unpack_main
 
 
@@ -166,7 +166,7 @@ class RoundTripTests(unittest.TestCase):
             compression="gzip",
         )
 
-        manifest = load_and_validate_archive(archive)
+        manifest = _load_and_validate_archive(archive)
         data = inspect_data(archive, manifest)
         self.assertEqual(data["compression"], "gzip")
         self.assertEqual(data["version"], 2)
@@ -496,7 +496,7 @@ class RoundTripTests(unittest.TestCase):
         )
 
         with self.assertRaisesRegex(ValueError, "line 2: x.txt: content is not valid UTF-8"):
-            load_and_validate_archive(archive)
+            _load_and_validate_archive(archive)
 
     def test_non_empty_output_without_overwrite_raises_file_exists_error(self) -> None:
         source = self.work_dir / "source"
@@ -670,7 +670,7 @@ class RoundTripTests(unittest.TestCase):
     def test_remote_clone_options_are_passed_to_git(self) -> None:
         with patch("flat_packager.pack.subprocess.run") as run:
             run.return_value = subprocess.CompletedProcess(args=[], returncode=0)
-            _clone_path, temp_dir = prepare_source(
+            _clone_path, temp_dir = _prepare_source(
                 "owner/repo",
                 branch="release",
                 recurse_submodules=True,
