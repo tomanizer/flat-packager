@@ -47,7 +47,27 @@ python3 pack_repo.py --help
 python3 unpack_repo.py --help
 ```
 
-## Upgrading from 0.4
+## Upgrading
+
+### Python API changes coming in 1.0
+
+The `flat-pack`, `flat-unpack`, `flat-inspect` and `flat-verify` commands are
+not affected. If you call the Python API, 0.6 warns (`DeprecationWarning`)
+about everything that changes in 1.0:
+
+| Change in 1.0 | Do this now to be unaffected |
+|---|---|
+| `build_archive()` defaults to `text_encoding="auto"` (was `"base64"`) | Pass `text_encoding` explicitly |
+| `build_archive()` defaults to `respect_gitignore=True` (was `False`) | Pass `respect_gitignore` explicitly |
+| `build_archive()` options after `source_label` and `restore_archive()` options after `output_dir` are keyword-only | Pass them by name |
+| `flat_packager.prepare_source`, `process_archive` and `load_and_validate_archive` are removed | Use `build_archive`, `restore_archive` (`verify_only=True` to validate) and `inspect_data(archive_path)` |
+
+The public API is `build_archive`, `restore_archive`, `inspect_data`,
+`ArchiveManifest` and `__version__`. Submodules such as `flat_packager.pack`
+are internal. To see the warnings, run your code or tests with
+`python -W error::DeprecationWarning`.
+
+### Upgrading from 0.4
 
 0.5.0 changes some `flat-pack` defaults, so the same command can produce a
 different archive than before:
@@ -60,9 +80,10 @@ different archive than before:
 | Nested `.git` directories and submodule `.git` files are skipped | `--include-git` |
 
 Restoring is unchanged: `flat-unpack` 0.5.0 restores archives made by any
-earlier version. The Python API (`build_archive()`) keeps the 0.4 defaults for
-text encoding (`base64`) and `.gitignore` (not respected), but uses the new
-exclude matching. See [CHANGELOG.md](CHANGELOG.md) for the full list.
+earlier version. In 0.5 and 0.6 the Python API (`build_archive()`) keeps the
+0.4 defaults for text encoding (`base64`) and `.gitignore` (not respected), but
+uses the new exclude matching. See [CHANGELOG.md](CHANGELOG.md) for the full
+list.
 
 ## Pack a Repository
 

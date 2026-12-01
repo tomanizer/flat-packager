@@ -12,7 +12,7 @@ from flat_packager.inspect import inspect_data
 from flat_packager.pack import build_archive
 from flat_packager.unpack import ArchiveManifest, restore_archive
 
-__version__ = "0.5.2"
+__version__ = "0.6.0"
 
 __all__ = [
     "ArchiveManifest",
