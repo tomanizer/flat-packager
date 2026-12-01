@@ -31,6 +31,7 @@ from .archive import (
     emit_json_line,
     encode_json_line,
     open_archive_for_write,
+    resolve_compression,
 )
 from .patterns import matches_any, validate_patterns
 from .secret_files import looks_like_secret
@@ -593,6 +594,7 @@ def walked_paths(
     start: Path | None = None,
     default_excludes: Sequence[str] = (),
     skipped: set[str] | None = None,
+    staging_dirs: Sequence[Path] = (),
 ) -> Iterator[Path]:
     def unreadable(exc: OSError) -> None:
         # os.walk would otherwise skip the directory, and everything in it, silently.
@@ -631,7 +633,7 @@ def walked_paths(
             if path.is_symlink():
                 symlink_dirs.append(path)
                 continue
-            if is_output_temp_dir(path, output_path):
+            if is_staging_dir(path, staging_dirs):
                 continue
             kept_dirs.append(name)
         dir_names[:] = kept_dirs
@@ -923,6 +925,7 @@ def select_paths(
     subdir: str | None,
     default_excludes: Sequence[str] = (),
     skipped: set[str] | None = None,
+    staging_dirs: Sequence[Path] = (),
 ) -> Iterator[Path]:
     """Return the directories, files and symlinks to pack, parents first.
 
@@ -985,6 +988,7 @@ def select_paths(
         start,
         default_excludes,
         skipped,
+        staging_dirs,
     )
     if include_patterns:
         walked = (
@@ -1009,24 +1013,22 @@ def remove_failed_output(output_path: Path) -> None:
         pass
 
 
-def output_temp_prefix(output_path: Path) -> str:
-    return f".{output_path.name}.flat-pack-"
-
-
-def is_output_temp_dir(path: Path, output_path: Path) -> bool:
-    """True if ``path`` is the staging directory :func:`atomic_output` made
-    for ``output_path``, so a pack written inside its own source tree does not
-    pick up its own half-written output."""
-    if not path.name.startswith(output_temp_prefix(output_path)):
-        return False
-    try:
-        return os.path.samefile(path.parent, output_path.parent)
-    except OSError:
-        return False
+def is_staging_dir(path: Path, staging_dirs: Sequence[Path]) -> bool:
+    """True if ``path`` is a staging directory :func:`atomic_output` created
+    for this run, so a pack written inside its own source tree does not pick
+    up its own half-written output."""
+    for staging in staging_dirs:
+        if path.name == staging.name:
+            try:
+                if os.path.samefile(path, staging):
+                    return True
+            except OSError:
+                pass
+    return False
 
 
 @contextlib.contextmanager
-def atomic_output(output_path: Path) -> Iterator[Path]:
+def atomic_output(output_path: Path, staging_dirs: list[Path] | None = None) -> Iterator[Path]:
     """Yield the path to write the output to, and put it in place on success.
 
     A regular file (or a new path) is written in a staging directory next to
@@ -1037,6 +1039,9 @@ def atomic_output(output_path: Path) -> Iterator[Path]:
     Anything else, such as ``/dev/null`` or a FIFO, and an output whose
     directory is not writable, is written in place as before. Then, on failure,
     a partly written regular file is removed.
+
+    The staging directory is appended to ``staging_dirs``, if given, so a path
+    walk that is still running can leave it out.
     """
     target = Path(os.path.realpath(output_path))
     try:
@@ -1050,7 +1055,9 @@ def atomic_output(output_path: Path) -> Iterator[Path]:
     temp_dir: Path | None = None
     if existing is None or stat.S_ISREG(existing.st_mode):
         try:
-            temp_dir = Path(tempfile.mkdtemp(prefix=output_temp_prefix(target), dir=target.parent))
+            temp_dir = Path(
+                tempfile.mkdtemp(prefix=f".{target.name}.flat-pack-", dir=target.parent)
+            )
         except OSError:
             temp_dir = None  # e.g. a read-only directory holding a writable file
 
@@ -1062,8 +1069,9 @@ def atomic_output(output_path: Path) -> Iterator[Path]:
             raise
         return
 
-    # Same name in a private directory: compression is still chosen from the
-    # suffix, and gzip records the real file name in its header.
+    if staging_dirs is not None:
+        staging_dirs.append(temp_dir)
+    # Same name in a private directory, so gzip records the real file name.
     temp_path = temp_dir / target.name
     try:
         yield temp_path
@@ -1177,7 +1185,9 @@ def build_archive(
     byte_count = 0
 
     # Validate the selection before touching the output, so a rejected
-    # command never truncates or removes an existing file.
+    # command never truncates or removes an existing file. The walk itself is
+    # lazy: it skips the staging directory atomic_output adds to this list.
+    staging_dirs: list[Path] = []
     paths = select_paths(
         root,
         output_path,
@@ -1187,6 +1197,7 @@ def build_archive(
         respect_gitignore=respect_gitignore,
         include_patterns=include_patterns,
         subdir=subdir,
+        staging_dirs=staging_dirs,
     )
 
     # Find the first selected path before opening, so "--include matched
@@ -1200,7 +1211,9 @@ def build_archive(
 
     # Write to a staging file that replaces the output only once complete, so
     # a failed or interrupted pack leaves an existing archive untouched.
-    with atomic_output(output_path) as write_path:
+    # Chosen from the path asked for, not a symlink's target or the staging file.
+    compression = resolve_compression(output_path, compression)
+    with atomic_output(output_path, staging_dirs) as write_path:
         with open_archive_for_write(write_path, compression=compression) as handle:
             emit_json_line(handle, header)
 

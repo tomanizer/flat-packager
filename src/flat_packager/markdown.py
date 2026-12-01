@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import TextIO
 
-from .archive import MARKDOWN_MARKER, open_archive_for_write
+from .archive import MARKDOWN_MARKER, open_archive_for_write, resolve_compression
 from .pack import (
     DEFAULT_MAX_INLINE_TEXT_BYTES,
     atomic_output,
@@ -338,6 +338,8 @@ def build_markdown(
 
     # Write to a staging file that replaces the output only once complete, so
     # a failed or interrupted export leaves an existing file untouched.
+    # Chosen from the path asked for, not a symlink's target or the staging file.
+    compression = resolve_compression(output_path, compression)
     with atomic_output(output_path) as write_path:
         with open_archive_for_write(write_path, compression=compression) as handle:
             files = [entry for entry in entries if entry.kind == "file"]

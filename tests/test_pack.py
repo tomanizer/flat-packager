@@ -1211,6 +1211,29 @@ class AtomicOutputTests(PackTestCase):
             )
         self.assert_no_staging_left(self.source / "sub")
 
+    def test_user_directory_named_like_staging_is_packed(self) -> None:
+        output = self.source / "out.flat.txt"
+        lookalike = self.source / ".out.flat.txt.flat-pack-results"
+        lookalike.mkdir()
+        (lookalike / "important.txt").write_text("keep me\n")
+        pack(self.source, output)
+        self.assertIn(".out.flat.txt.flat-pack-results/important.txt", archive_paths(output))
+
+    @unittest.skipIf(os.name == "nt", "needs POSIX symlinks")
+    def test_compression_follows_the_requested_name_not_the_symlink_target(self) -> None:
+        for link_name, target_name, gzipped in (
+            ("archive.gz", "actual", True),
+            ("plain.txt", "actual.gz", False),
+        ):
+            with self.subTest(link=link_name):
+                target = self.work_dir / target_name
+                target.write_text("old\n")
+                link = self.work_dir / link_name
+                link.symlink_to(target)
+                pack(self.source, link)
+                self.assertEqual(target.read_bytes()[:2] == b"\x1f\x8b", gzipped)
+                self.assertIn("a.txt", archive_paths(target))
+
     @unittest.skipIf(os.name == "nt", "POSIX modes")
     def test_existing_mode_is_kept_and_new_files_follow_the_umask(self) -> None:
         self.archive.write_text("old\n")

@@ -37,6 +37,11 @@ def should_compress(path: Path, compression: str) -> bool:
     raise ValueError(f"unsupported compression mode: {compression}")
 
 
+def resolve_compression(path: Path, compression: str) -> str:
+    """``"gzip"`` or ``"none"``: what ``compression`` means for ``path``."""
+    return "gzip" if should_compress(path, compression) else "none"
+
+
 def open_archive_for_write(
     path: Path,
     compression: str = "auto",

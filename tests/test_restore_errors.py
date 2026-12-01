@@ -112,6 +112,7 @@ MUTATIONS: dict[str, tuple[Callable[[Records], Any], str]] = {
     "files mismatch": (lambda r: end_of(r).update(files=99), "file count mismatch"),
     "dirs mismatch": (lambda r: end_of(r).update(dirs=99), "dirs count mismatch"),
     "chunks mismatch": (lambda r: end_of(r).update(chunks=99), "chunks count mismatch"),
+    "symlinks mismatch": (lambda r: end_of(r).update(symlinks=99), "symlinks count mismatch"),
     "bytes mismatch": (lambda r: end_of(r).update(bytes=1), "bytes count mismatch"),
     "entries not a number": (
         lambda r: end_of(r).update(entries="5"),
@@ -125,6 +126,10 @@ MUTATIONS: dict[str, tuple[Callable[[Records], Any], str]] = {
     "chunk sha256 mismatch": (
         lambda r: chunks_of(r, "big.bin")[0].update(sha256="0" * 64),
         "chunk sha256 mismatch",
+    ),
+    "invalid chunk size": (
+        lambda r: chunks_of(r, "big.bin")[0].update(size="1024"),
+        "invalid chunk size '1024'",
     ),
     "chunk size mismatch": (
         lambda r: chunks_of(r, "big.bin")[0].update(size=1),
@@ -348,6 +353,20 @@ class OverwriteGuardTests(ArchiveTestCase):
         with self.assertRaisesRegex(ValueError, "contains the archive"):
             self.overwrite(archive, archive)
         self.assertEqual(archive.read_bytes(), self.archive.read_bytes())
+
+    def test_case_variant_paths_are_refused_too(self) -> None:
+        holder = self.work_dir / "holder"
+        holder.mkdir()
+        archive = holder / "a.jsonl"
+        shutil.copy(self.archive, archive)
+        variant = self.work_dir / "HOLDER"
+        if not variant.exists():
+            self.skipTest("case-sensitive file system")
+        with self.assertRaisesRegex(ValueError, "contains the archive"):
+            self.overwrite(variant, archive)
+        with self.assertRaisesRegex(ValueError, "your home directory"):
+            self.overwrite(self.work_dir / "HOME")
+        self.assertTrue(archive.is_file())
 
     def test_other_directories_are_still_replaced(self) -> None:
         self.output.mkdir()

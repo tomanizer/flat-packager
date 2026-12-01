@@ -653,8 +653,19 @@ def replace_output_with_staging(staging_dir: Path, output_dir: Path, overwrite: 
                 )
 
 
-def contains(directory: Path, path: Path) -> bool:
-    return path == directory or directory in path.parents
+def is_or_contains(directory: Path, path: Path) -> bool:
+    """True if ``directory`` is ``path`` or one of its ancestors.
+
+    Compared by file identity, not by name: on a case-insensitive file system
+    ``/USERS/ME`` is ``/Users/me`` although the names differ.
+    """
+    for candidate in (path, *path.parents):
+        try:
+            if os.path.samefile(directory, candidate):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def refuse_dangerous_overwrite(output_dir: Path, archive_path: Path) -> None:
@@ -667,7 +678,6 @@ def refuse_dangerous_overwrite(output_dir: Path, archive_path: Path) -> None:
     """
     if not path_exists(output_dir) or output_dir.is_symlink():
         return
-    real = output_dir.resolve()
     reasons = []
     try:
         reasons.append((Path.home().resolve(), "it is your home directory or contains it"))
@@ -676,7 +686,7 @@ def refuse_dangerous_overwrite(output_dir: Path, archive_path: Path) -> None:
     reasons.append((Path.cwd().resolve(), "it is the current directory or contains it"))
     reasons.append((archive_path.resolve(), "it contains the archive being restored"))
     for protected, reason in reasons:
-        if contains(real, protected):
+        if is_or_contains(output_dir, protected):
             raise ValueError(f"refusing to overwrite {output_dir}: {reason}")
 
 
