@@ -24,7 +24,11 @@ jobs:
           # Windows: drive-relative paths, reserved device names, alternate
           # data streams, no O_NOFOLLOW, symlinks need extra privileges.
           - os: windows-latest
+            python-version: "3.10"
+          - os: windows-latest
             python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.14"
     timeout-minutes: 15
 
     steps:
