@@ -58,6 +58,6 @@ for variant in "${variants[@]}"; do
 done
 
 cd "$repo/tests/fixtures/archives"
-find . -type f -path './*/*' ! -name README.md -print | sed 's|^\./||' | LC_ALL=C sort \
+find . -type f -path './*/*' ! -name '.*' -print | sed 's|^\./||' | LC_ALL=C sort \
   | xargs shasum -a 256 > SHA256SUMS
 echo "wrote fixtures to $out and updated SHA256SUMS"

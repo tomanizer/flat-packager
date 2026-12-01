@@ -60,7 +60,9 @@ about everything that changes in 1.0:
 | `build_archive()` defaults to `text_encoding="auto"` (was `"base64"`) | Pass `text_encoding` explicitly |
 | `build_archive()` defaults to `respect_gitignore=True` (was `False`) | Pass `respect_gitignore` explicitly |
 | `build_archive()` options after `source_label` and `restore_archive()` options after `output_dir` are keyword-only | Pass them by name |
-| `flat_packager.prepare_source`, `process_archive` and `load_and_validate_archive` are removed | Use `build_archive`, `restore_archive` (`verify_only=True` to validate) and `inspect_data(archive_path)` |
+| `flat_packager.prepare_source` (clones remote repositories) is removed | No public replacement: clone with `git` yourself and pass the directory to `build_archive`, or use the `flat-pack` CLI |
+| `flat_packager.load_and_validate_archive` is removed | Use `inspect_data(archive_path)`, or `restore_archive(..., verify_only=True)` to validate |
+| `flat_packager.process_archive` is removed | Use `restore_archive` |
 
 The public API is `build_archive`, `restore_archive`, `inspect_data`,
 `ArchiveManifest` and `__version__`. Submodules such as `flat_packager.pack`

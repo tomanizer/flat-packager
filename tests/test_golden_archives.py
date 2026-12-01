@@ -29,9 +29,12 @@ EXPECTED_FIXTURES = {
 ON_WINDOWS = os.name == "nt"
 
 
-def fixture_paths() -> list[str]:
+def fixture_paths(root: Path = FIXTURES) -> list[str]:
+    """Fixture archives under ``root``, ignoring dotfiles such as Finder's .DS_Store."""
     return sorted(
-        path.relative_to(FIXTURES).as_posix() for path in FIXTURES.glob("*/*") if path.is_file()
+        path.relative_to(root).as_posix()
+        for path in root.glob("*/*")
+        if path.is_file() and not path.name.startswith(".")
     )
 
 
@@ -42,6 +45,12 @@ class GoldenArchiveTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
+
+    def test_fixture_paths_ignore_dotfiles(self) -> None:
+        (self.tmp / "9.9.9").mkdir()
+        (self.tmp / "9.9.9" / "v2.flat.txt").write_text("{}\n", encoding="utf-8")
+        (self.tmp / "9.9.9" / ".DS_Store").write_bytes(b"\0")
+        self.assertEqual(fixture_paths(self.tmp), ["9.9.9/v2.flat.txt"])
 
     def test_fixture_matrix_is_complete(self) -> None:
         self.assertEqual(set(fixture_paths()), EXPECTED_FIXTURES)
