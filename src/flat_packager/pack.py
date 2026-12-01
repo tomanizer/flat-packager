@@ -208,8 +208,10 @@ def looks_like_git_source(source: str) -> bool:
 
 
 def normalize_source(source: str) -> str:
-    if "/" in source and not Path(source).exists() and not source.startswith(
-        ("http://", "https://", "ssh://", "git@")
+    if (
+        "/" in source
+        and not Path(source).exists()
+        and not source.startswith(("http://", "https://", "ssh://", "git@"))
     ):
         owner, repo = source.split("/", 1)
         return f"https://github.com/{owner}/{repo}.git"
@@ -438,9 +440,7 @@ def git_ls_files(worktree: Path, *args: str) -> list[str]:
         message = exc.stderr.decode("utf-8", errors="replace").strip()
         raise ValueError(f"git ls-files failed while reading .gitignore rules: {message}") from exc
     return [
-        raw.decode("utf-8", errors="surrogateescape")
-        for raw in result.stdout.split(b"\0")
-        if raw
+        raw.decode("utf-8", errors="surrogateescape") for raw in result.stdout.split(b"\0") if raw
     ]
 
 
@@ -898,8 +898,10 @@ def select_paths(
     ``tracked_only``) the file list are raised or computed by the call itself,
     so callers can call it before they open, and truncate, the output.
     """
-    if subdir is not None and not include_git and any(
-        is_git_metadata_name(part) for part in subdir.split("/")
+    if (
+        subdir is not None
+        and not include_git
+        and any(is_git_metadata_name(part) for part in subdir.split("/"))
     ):
         raise ValueError(f"--subdir {subdir} is git metadata; pass --include-git to pack it")
 
@@ -936,9 +938,7 @@ def select_paths(
         if ignored and any(
             ignore_key("/".join(parts[: i + 1])) in ignored for i in range(len(parts))
         ):
-            raise ValueError(
-                f"--subdir {subdir} is ignored by .gitignore (use --no-gitignore)"
-            )
+            raise ValueError(f"--subdir {subdir} is ignored by .gitignore (use --no-gitignore)")
         start = root.joinpath(*parts)
     walked = walked_paths(
         root,
@@ -1025,9 +1025,7 @@ def build_archive(
         raise ValueError("max_inline_text_bytes must not be negative")
     if text_encoding not in TEXT_ENCODING_CHOICES:
         raise ValueError(f"unsupported text encoding mode: {text_encoding}")
-    include_patterns, subdir = normalise_selection(
-        root, exclude_patterns, include_patterns, subdir
-    )
+    include_patterns, subdir = normalise_selection(root, exclude_patterns, include_patterns, subdir)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
 

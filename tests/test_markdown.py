@@ -207,7 +207,6 @@ class MarkdownCliTests(MarkdownTestCase):
             self.assertNotIn("Traceback", result.stderr, command)
 
 
-
 class MarkdownSelectionTests(MarkdownTestCase):
     @unittest.skipIf(sys.platform == "darwin" or os.name == "nt", "filesystem requires UTF-8 names")
     def test_unselected_non_utf8_default_excluded_dir_does_not_break_output(self) -> None:
@@ -248,6 +247,7 @@ class MarkdownSelectionTests(MarkdownTestCase):
             render(self.source, self.output, subdir="build/x")
         text = render(self.source, self.output, subdir="build/x", default_excludes=False)
         self.assertIn("build/x/a.py", text)
+
 
 if __name__ == "__main__":
     unittest.main()

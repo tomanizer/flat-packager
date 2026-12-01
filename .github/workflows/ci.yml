@@ -101,5 +101,8 @@ jobs:
       - name: Ruff
         run: ruff check src tests
 
+      - name: Ruff format
+        run: ruff format --check src tests pack_repo.py unpack_repo.py
+
       - name: Mypy
         run: mypy

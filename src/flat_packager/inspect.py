@@ -42,19 +42,11 @@ def human_size(size: int) -> str:
 
 
 def file_records(manifest: ArchiveManifest) -> list[dict[str, Any]]:
-    return [
-        record
-        for _line_number, record in manifest.records
-        if record.get("type") == "file"
-    ]
+    return [record for _line_number, record in manifest.records if record.get("type") == "file"]
 
 
 def symlink_records(manifest: ArchiveManifest) -> list[dict[str, Any]]:
-    return [
-        record
-        for _line_number, record in manifest.records
-        if record.get("type") == "symlink"
-    ]
+    return [record for _line_number, record in manifest.records if record.get("type") == "symlink"]
 
 
 def inspect_data(archive_path: Path, manifest: ArchiveManifest) -> dict[str, Any]:

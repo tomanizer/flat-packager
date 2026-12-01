@@ -366,9 +366,13 @@ class StreamingPackTests(PackTestCase):
                 raise AssertionError(f"source opened via Path.open: {path}")
             return real_path_open(path, *args, **kwargs)
 
-        with patch("flat_packager.pack.os.open", side_effect=counting_open), patch.object(
-            Path, "read_bytes", side_effect=AssertionError("read_bytes must not be used")
-        ), patch.object(Path, "open", path_open):
+        with (
+            patch("flat_packager.pack.os.open", side_effect=counting_open),
+            patch.object(
+                Path, "read_bytes", side_effect=AssertionError("read_bytes must not be used")
+            ),
+            patch.object(Path, "open", path_open),
+        ):
             pack(self.source, self.archive, chunk_size=1024, text_encoding="auto")
 
         for name in ("big.bin", "small.py", "data.txt"):
@@ -472,8 +476,14 @@ class GitignoreTests(PackTestCase):
         paths = archive_paths(self.archive)
         for kept in (".gitignore", "src/.gitignore", "src/app.py", "keep.log", "empty"):
             self.assertIn(kept, paths)
-        for dropped in (".env", "debug.log", "node_modules", "node_modules/dep/index.js",
-                        "src/generated", "src/generated/g.py"):
+        for dropped in (
+            ".env",
+            "debug.log",
+            "node_modules",
+            "node_modules/dep/index.js",
+            "src/generated",
+            "src/generated/g.py",
+        ):
             self.assertNotIn(dropped, paths)
         self.restore()
 
@@ -506,11 +516,19 @@ class GitignoreTests(PackTestCase):
 
         pack(self.source, self.archive, respect_gitignore=True)
         paths = archive_paths(self.archive)
-        for kept in ("main.py", "vendor/sub/lib.py", "vendor/sub/new.py",
-                     "vendor/sub/inner/inner.py"):
+        for kept in (
+            "main.py",
+            "vendor/sub/lib.py",
+            "vendor/sub/new.py",
+            "vendor/sub/inner/inner.py",
+        ):
             self.assertIn(kept, paths)
-        for dropped in ("vendor/sub/private.txt", "vendor/sub/cache",
-                        "vendor/sub/cache/blob", "vendor/sub/inner/inner-secret.txt"):
+        for dropped in (
+            "vendor/sub/private.txt",
+            "vendor/sub/cache",
+            "vendor/sub/cache/blob",
+            "vendor/sub/inner/inner-secret.txt",
+        ):
             self.assertNotIn(dropped, paths)
 
     def test_embedded_repo_without_gitmodules_keeps_its_ignore_rules(self) -> None:
@@ -546,7 +564,9 @@ class GitignoreTests(PackTestCase):
         git(sub_origin, "commit", "-q", "-m", "sub")
         head = subprocess.run(
             ["git", "-C", str(sub_origin), "rev-parse", "HEAD"],
-            check=True, capture_output=True, text=True,
+            check=True,
+            capture_output=True,
+            text=True,
         ).stdout.strip()
         git(self.source, "update-index", "--add", "--cacheinfo", f"160000,{head},sub")
         (self.source / "sub").mkdir()
@@ -633,8 +653,14 @@ class GitignoreTests(PackTestCase):
 
 class SecretWarningTests(PackTestCase):
     def test_likely_secret_files_warn(self) -> None:
-        for name in (".env", ".env.production", "server.pem", "id_rsa", ".npmrc",
-                     "credentials-prod.json"):
+        for name in (
+            ".env",
+            ".env.production",
+            "server.pem",
+            "id_rsa",
+            ".npmrc",
+            "credentials-prod.json",
+        ):
             (self.source / name).write_text("x\n")
         for name in (".env.example", "id_rsa.pub", "app.py", "keys.py"):
             (self.source / name).write_text("x\n")
@@ -643,8 +669,14 @@ class SecretWarningTests(PackTestCase):
         with redirect_stderr(stderr):
             pack(self.source, self.archive)
         output = stderr.getvalue()
-        for name in (".env", ".env.production", "server.pem", "id_rsa", ".npmrc",
-                     "credentials-prod.json"):
+        for name in (
+            ".env",
+            ".env.production",
+            "server.pem",
+            "id_rsa",
+            ".npmrc",
+            "credentials-prod.json",
+        ):
             self.assertIn(f"likely secret file: {name}\n", output)
         for name in (".env.example", "id_rsa.pub", "app.py", "keys.py"):
             self.assertNotIn(f"likely secret file: {name}\n", output)
@@ -676,9 +708,7 @@ class TextEncodingDefaultTests(PackTestCase):
             redirect_stdout(io.StringIO()),
         ):
             self.assertEqual(pack_main(), 0)
-        return {
-            r["path"]: r for _l, r in read_json_lines(self.archive) if r.get("type") == "file"
-        }
+        return {r["path"]: r for _l, r in read_json_lines(self.archive) if r.get("type") == "file"}
 
     def write_sources(self) -> None:
         (self.source / "app.py").write_text("print('hi')\n", encoding="utf-8")
@@ -791,8 +821,14 @@ class IncludeAndSubdirTests(PackTestCase):
         paths = archive_paths(self.archive)
         self.assertEqual(
             set(paths),
-            {"src", "src/pkg", "src/pkg/b.py", "src/pkg/data.json", "src/pkg/deep",
-             "src/pkg/deep/c.py"},
+            {
+                "src",
+                "src/pkg",
+                "src/pkg/b.py",
+                "src/pkg/data.json",
+                "src/pkg/deep",
+                "src/pkg/deep/c.py",
+            },
         )
         header = next(read_json_lines(self.archive))[1]
         self.assertEqual(header["subdir"], "src/pkg")
@@ -812,9 +848,7 @@ class IncludeAndSubdirTests(PackTestCase):
             include_patterns=["*.json"],
         )
         paths = archive_paths(self.archive)
-        self.assertEqual(
-            {p for p, t in paths.items() if t == "file"}, {"src/pkg/data.json"}
-        )
+        self.assertEqual({p for p, t in paths.items() if t == "file"}, {"src/pkg/data.json"})
 
     def test_bad_subdirs_are_rejected(self) -> None:
         self.make_tree()
@@ -834,15 +868,27 @@ class IncludeAndSubdirTests(PackTestCase):
         from flat_packager.pack import main as pack_main
 
         self.make_tree()
-        argv = ["flat-pack", str(self.source), str(self.archive), "--subdir", "src/",
-                "--include", "*.py", "--include", "*.json"]
-        with patch.object(sys, "argv", argv), redirect_stderr(io.StringIO()), \
-                redirect_stdout(io.StringIO()):
+        argv = [
+            "flat-pack",
+            str(self.source),
+            str(self.archive),
+            "--subdir",
+            "src/",
+            "--include",
+            "*.py",
+            "--include",
+            "*.json",
+        ]
+        with (
+            patch.object(sys, "argv", argv),
+            redirect_stderr(io.StringIO()),
+            redirect_stdout(io.StringIO()),
+        ):
             self.assertEqual(pack_main(), 0)
         files = {p for p, t in archive_paths(self.archive).items() if t == "file"}
-        self.assertEqual(files, {"src/a.py", "src/pkg/b.py", "src/pkg/deep/c.py",
-                                 "src/pkg/data.json"})
-
+        self.assertEqual(
+            files, {"src/a.py", "src/pkg/b.py", "src/pkg/deep/c.py", "src/pkg/data.json"}
+        )
 
     def test_subdir_keeps_significant_whitespace(self) -> None:
         (self.source / "data").mkdir()
@@ -953,8 +999,10 @@ class FailedOutputTests(PackTestCase):
         (self.source / "big.bin").write_bytes(os.urandom(5 * 1024 * 1024))
         pack(self.source, Path(os.devnull))
 
-    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
-                     "needs an unprivileged POSIX user")
+    @unittest.skipIf(
+        os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+        "needs an unprivileged POSIX user",
+    )
     def test_chunked_pack_into_read_only_directory_with_writable_output(self) -> None:
         (self.source / "big.bin").write_bytes(os.urandom(5 * 1024 * 1024))
         ro = self.work_dir / "ro"
@@ -979,6 +1027,7 @@ class FailedOutputTests(PackTestCase):
         paths = archive_paths(self.archive)
         self.assertIn("keep.txt", paths)
         self.assertEqual([p for p in paths if p.endswith(".log")], [])
+
 
 class OutputHandlingTests(PackTestCase):
     def test_chunk_spool_lives_next_to_the_output(self) -> None:
