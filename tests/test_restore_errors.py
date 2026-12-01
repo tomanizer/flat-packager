@@ -182,7 +182,8 @@ class DamagedArchiveTests(ArchiveTestCase):
                     self.restore(verify_only=True)
 
     def test_chunk_record_in_version_1_archive(self) -> None:
-        records = [json.loads(line) for line in self.pack(format_version=1).read_text().split()]
+        lines = self.pack(format_version=1).read_text(encoding="utf-8").splitlines()
+        records = [json.loads(line) for line in lines]
         records.insert(1, {"type": "chunk", "path": "a.txt", "index": 0})
         self.write(records)
         with self.assertRaisesRegex(ValueError, "chunk records require archive version 2"):
@@ -263,6 +264,7 @@ class HostileTextTests(ArchiveTestCase):
         end_of(records).update(symlinks=1, entries=end_of(records)["entries"] + 1)
         return self.write(records)
 
+    @unittest.skipIf(os.name == "nt", "Windows rejects control characters in archive paths")
     def test_inspect_escapes_archive_text(self) -> None:
         self.hostile_archive()
         code, out, err = run_cli(inspect_cli, str(self.archive))
@@ -275,6 +277,7 @@ class HostileTextTests(ArchiveTestCase):
         self.assertIn("a\\x1b]0;owned\\x07\\x1b[2J.txt", out)
         self.assertIn("l\\x1b]0;owned\\x07\\x1b[2J -> t\\x0a\\x1b", out)
 
+    @unittest.skipIf(os.name == "nt", "Windows rejects control characters in archive paths")
     def test_inspect_json_keeps_exact_values(self) -> None:
         self.hostile_archive()
         code, out, _err = run_cli(inspect_cli, str(self.archive), "--json")
@@ -295,7 +298,9 @@ class HostileTextTests(ArchiveTestCase):
         ):
             code, _out, err = run_cli(module, *argv)
             self.assertEqual(code, 1, module.__name__)
-            self.assertIn("duplicate archive path", err)
+            # Windows already rejects the control character itself.
+            self.assertRegex(err, "duplicate archive path|unsafe archive path on Windows")
+            self.assertIn("x\\x1b]0;owned", err, module.__name__)
             self.assertNotIn("\x1b", err, module.__name__)
 
 
