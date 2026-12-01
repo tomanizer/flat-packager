@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Fixed
+
+- Text dotfiles such as `.gitignore`, `.gitattributes`, `.gitmodules`,
+  `.editorconfig`, `.dockerignore` and `.env` (plus `.env.*` variants like
+  `.env.example`) are now recognised as text and stored as readable UTF-8
+  with `--text-encoding auto`, and shown in full in `--output-format markdown`
+  exports. Previously they were always stored as base64, because dotfiles
+  have no file extension as far as the detection was concerned (#26).
+  Archives restore the same either way.
+
 ## [0.5.0] - 2026-12-01
 
 ### Changed
