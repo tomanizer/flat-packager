@@ -22,6 +22,12 @@ ArchiveRecord = tuple[int, dict[str, Any]]
 
 O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 O_BINARY = getattr(os, "O_BINARY", 0)
+IS_WINDOWS = os.name == "nt"
+WINDOWS_FORBIDDEN_CHARS = frozenset('<>:"|?*')
+WINDOWS_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {f"{prefix}{suffix}" for prefix in ("COM", "LPT") for suffix in "123456789\u00b9\u00b2\u00b3"}
+)
 PERMISSION_BITS = 0o777
 ALL_MODE_BITS = 0o7777
 
@@ -109,7 +115,42 @@ def safe_relative_parts(rel_path: str) -> tuple[str, ...]:
     parts = tuple(rel_path.split("/"))
     if any(part in ("", ".", "..") for part in parts):
         raise ValueError(f"unsafe archive path: {rel_path}")
+    if IS_WINDOWS:
+        for part in parts:
+            reason = windows_unsafe_reason(part)
+            if reason is not None:
+                raise ValueError(f"unsafe archive path on Windows ({reason}): {rel_path}")
     return parts
+
+
+def windows_unsafe_reason(part: str) -> str | None:
+    """Why ``part`` cannot be restored safely on Windows, or None if it can.
+
+    ``:`` makes a drive-relative path (``D:x``) or an NTFS alternate data
+    stream (``file:stream``); device names such as ``NUL`` or ``aux.py``
+    address devices instead of files; trailing dots and spaces are silently
+    stripped, so ``name.`` would become ``name``.
+    """
+    bad = sorted({char for char in part if char in WINDOWS_FORBIDDEN_CHARS or ord(char) < 32})
+    if bad:
+        return "forbidden character " + ", ".join(repr(char) for char in bad)
+    if part.endswith((".", " ")):
+        return "trailing dot or space"
+    if part.split(".", 1)[0].rstrip(" ").upper() in WINDOWS_RESERVED_NAMES:
+        return "reserved device name"
+    return None
+
+
+def join_component(parent: Path, part: str) -> Path:
+    """Join one validated component, refusing joins that leave ``parent``.
+
+    Platform-independent second layer: on Windows a component such as ``D:x``
+    would replace ``parent`` with a drive-relative path instead of extending it.
+    """
+    joined = parent / part
+    if joined.parent != parent or joined.name != part:
+        raise ValueError(f"{part!r}: path component does not stay inside {parent}")
+    return joined
 
 
 def ensure_safe_dir(root: Path, parts: tuple[str, ...]) -> Path:
@@ -121,7 +162,7 @@ def ensure_safe_dir(root: Path, parts: tuple[str, ...]) -> Path:
     """
     current = root
     for index, part in enumerate(parts):
-        current = current / part
+        current = join_component(current, part)
         try:
             metadata = os.lstat(current)
         except FileNotFoundError:
@@ -139,7 +180,7 @@ def create_new_file(root: Path, rel_path: str) -> tuple[Any, Path]:
     """Create a new file inside ``root``; never follow or replace existing entries."""
     parts = safe_relative_parts(rel_path)
     parent = ensure_safe_dir(root, parts[:-1])
-    target = parent / parts[-1]
+    target = join_component(parent, parts[-1])
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | O_NOFOLLOW | O_BINARY
     try:
         fd = os.open(target, flags, 0o666)
@@ -365,7 +406,7 @@ def process_symlink_record(
         write_new_file(write_root, path, (target + "\n").encode("utf-8"), None)
         return
     parts = safe_relative_parts(path)
-    output_target = ensure_safe_dir(write_root, parts[:-1]) / parts[-1]
+    output_target = join_component(ensure_safe_dir(write_root, parts[:-1]), parts[-1])
     try:
         os.symlink(target, output_target)
     except FileExistsError as exc:

@@ -320,6 +320,12 @@ As a second layer, restores create directories one component at a time without
 following symlinks and create files exclusively (`O_EXCL`/`O_NOFOLLOW`). Writes
 therefore cannot be routed outside the output directory, including through
 names that collide on case-insensitive filesystems such as default macOS.
+Every path component is joined only if it stays inside its parent directory.
+
+On Windows, restores also reject names Windows cannot store safely: names
+containing `:` (drive-relative paths such as `D:x`, or alternate data
+streams), other characters Windows forbids, reserved device names such as
+`NUL` or `aux.py`, and names ending in a dot or space.
 
 [docs/FORMAT.md](docs/FORMAT.md#7-validation-performed-on-restore) lists
 every validation rule.

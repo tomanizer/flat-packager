@@ -775,7 +775,8 @@ class IncludeAndSubdirTests(PackTestCase):
             {p for p, t in paths.items() if t == "dir"}, {"src", "src/pkg", "src/pkg/deep"}
         )
         records = {r["path"]: r for _l, r in read_json_lines(self.archive) if "path" in r}
-        self.assertEqual(records["src/pkg"]["mode"], 0o750)
+        if os.name != "nt":  # Windows has no POSIX directory permissions
+            self.assertEqual(records["src/pkg"]["mode"], 0o750)
         restored = self.restore()
         self.assertEqual((restored / "src" / "pkg" / "deep" / "c.py").read_text(), "c\n")
 
@@ -890,6 +891,7 @@ class IncludeAndSubdirTests(PackTestCase):
             files, {"src/a.py", "src/pkg/b.py", "src/pkg/deep/c.py", "src/pkg/data.json"}
         )
 
+    @unittest.skipIf(os.name == "nt", "Windows strips trailing spaces from names")
     def test_subdir_keeps_significant_whitespace(self) -> None:
         (self.source / "data").mkdir()
         (self.source / "data" / "plain.txt").write_text("plain\n")
