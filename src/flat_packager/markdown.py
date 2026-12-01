@@ -18,21 +18,21 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import TextIO
 
-from .archive import MARKDOWN_MARKER, open_archive_for_write, resolve_compression
+from ._terminal import human_size
+from .archive import MARKDOWN_MARKER
 from .pack import (
     DEFAULT_MAX_INLINE_TEXT_BYTES,
-    atomic_output,
-    changed_while_packing,
-    ensure_unchanged,
+    checked_blocks,
+    no_match_message,
     normalise_selection,
+    open_output,
     open_source_file,
-    read_up_to,
+    read_exactly,
     safe_relative_path,
     select_paths,
     validate_regular_file,
-    warn,
 )
-from .secret_files import looks_like_secret
+from .secret_files import check_secret
 from .text_encoding import bytes_look_like_utf8_text
 
 # Noise that rarely helps a reader: lockfiles, dependencies, build output,
@@ -142,15 +142,6 @@ def code_span(text: str) -> str:
     return f"{ticks}{pad}{text}{pad}{ticks}"
 
 
-def human_size(size: int) -> str:
-    value = float(size)
-    for unit in ("B", "KiB", "MiB", "GiB"):
-        if value < 1024 or unit == "GiB":
-            return f"{size} B" if unit == "B" else f"{value:.1f} {unit}"
-        value /= 1024
-    return f"{size} B"  # pragma: no cover
-
-
 @dataclass
 class Entry:
     rel: str
@@ -231,10 +222,7 @@ def write_file_body(
         expected = before.st_size
 
         if expected <= max_inline_text_bytes:
-            content = read_up_to(fd, expected + 1)
-            if len(content) != expected:
-                raise changed_while_packing(rel)
-            ensure_unchanged(fd, before, rel)
+            content = read_exactly(fd, before, rel)
             if bytes_look_like_utf8_text(content):
                 text = content.decode("utf-8")
                 fence = fence_for(text)
@@ -248,21 +236,11 @@ def write_file_body(
             return f"- {code_span(rel)}: binary, {expected} bytes, sha256 `{content_sha}`", expected
 
         digest = hashlib.sha256()
-        first = read_up_to(fd, _SNIFF_BYTES)
-        kind = "text" if looks_like_text_prefix(first) else "binary"
-        digest.update(first)
-        total = len(first)
-        while True:
-            block = read_up_to(fd, _HASH_BLOCK_BYTES)
-            if not block:
-                break
-            total += len(block)
-            if total > expected:
-                raise changed_while_packing(rel)
+        kind = None
+        for block in checked_blocks(fd, before, rel, _HASH_BLOCK_BYTES):
+            if kind is None:
+                kind = "text" if looks_like_text_prefix(block[:_SNIFF_BYTES]) else "binary"
             digest.update(block)
-        if total != expected:
-            raise changed_while_packing(rel)
-        ensure_unchanged(fd, before, rel)
         reason = (
             f"text, larger than {human_size(max_inline_text_bytes)}" if kind == "text" else "binary"
         )
@@ -324,60 +302,51 @@ def build_markdown(
         elif path.is_dir():
             entries.append(Entry(rel, "dir", path))
         else:
-            if looks_like_secret(rel):
-                if fail_on_secrets:
-                    raise ValueError(
-                        f"refusing to pack likely secret file: {rel} "
-                        "(exclude it with --exclude, or drop --fail-on-secrets)"
-                    )
-                warn(f"packing likely secret file: {rel}")
+            check_secret(rel, fail_on_secrets)
             entries.append(Entry(rel, "file", path))
 
     if include_patterns and not entries:
-        raise ValueError(f"--include patterns matched nothing: {include_patterns}")
+        raise ValueError(no_match_message(include_patterns, subdir, tracked=False))
 
-    # Write to a staging file that replaces the output only once complete, so
-    # a failed or interrupted export leaves an existing file untouched.
-    # Chosen from the path asked for, not a symlink's target or the staging file.
-    compression = resolve_compression(output_path, compression)
-    with atomic_output(output_path) as write_path:
-        with open_archive_for_write(write_path, compression=compression) as handle:
-            files = [entry for entry in entries if entry.kind == "file"]
-            handle.write(f"{MARKDOWN_MARKER}: one-way, cannot be restored with flat-unpack -->\n")
-            handle.write(f"# {root.name}\n\n")
-            handle.write(f"- Source: {code_span(source_label)}\n")
-            if subdir is not None:
-                handle.write(f"- Subdirectory: {code_span(subdir)}\n")
-            commit = git_commit(root)
-            if commit:
-                handle.write(f"- Commit: `{commit}`\n")
-            created = datetime.now(timezone.utc).isoformat(timespec="seconds")
-            handle.write(f"- Packed: {created} by flat-pack {__version__}\n")
-            handle.write(f"- Files: {len(files)}\n\n")
+    # Written to a staging file that replaces the output only once complete,
+    # so a failed or interrupted export leaves an existing file untouched.
+    with open_output(output_path, compression) as handle:
+        files = [entry for entry in entries if entry.kind == "file"]
+        handle.write(f"{MARKDOWN_MARKER}: one-way, cannot be restored with flat-unpack -->\n")
+        handle.write(f"# {root.name}\n\n")
+        handle.write(f"- Source: {code_span(source_label)}\n")
+        if subdir is not None:
+            handle.write(f"- Subdirectory: {code_span(subdir)}\n")
+        commit = git_commit(root)
+        if commit:
+            handle.write(f"- Commit: `{commit}`\n")
+        created = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        handle.write(f"- Packed: {created} by flat-pack {__version__}\n")
+        handle.write(f"- Files: {len(files)}\n\n")
 
-            handle.write("## File tree\n\n```text\n")
-            for line in render_tree(root.name, entries):
-                handle.write(line + "\n")
-            handle.write("```\n\n## Files\n\n")
+        handle.write("## File tree\n\n```text\n")
+        for line in render_tree(root.name, entries):
+            handle.write(line + "\n")
+        handle.write("```\n\n## Files\n\n")
 
-            omitted: list[str] = []
-            for entry in files:
-                summary, _size = write_file_body(
-                    handle, root, entry, max_file_bytes, max_inline_text_bytes
-                )
-                if summary is not None:
-                    omitted.append(summary)
+        omitted: list[str] = []
+        for entry in files:
+            summary, _size = write_file_body(
+                handle, root, entry, max_file_bytes, max_inline_text_bytes
+            )
+            if summary is not None:
+                omitted.append(summary)
 
-            if omitted:
-                handle.write("## Binary files and large files (not included)\n\n")
-                handle.write("\n".join(omitted) + "\n\n")
-            if skipped:
-                handle.write("## Skipped by default excludes\n\n")
-                handle.write(
-                    "Lockfiles, dependencies, build output and minified files are "
-                    "left out of Markdown exports. Use `--no-default-excludes` to "
-                    "include them.\n\n"
-                )
-                handle.write("\n".join(f"- {code_span(rel)}" for rel in sorted(skipped)) + "\n")
+        if omitted:
+            handle.write("## Binary files and large files (not included)\n\n")
+            handle.write("\n".join(omitted) + "\n\n")
+        if skipped:
+            handle.write("## Skipped by default excludes\n\n")
+            handle.write(
+                "Lockfiles, dependencies, build output and minified files are "
+                "left out of Markdown exports. Use `--no-default-excludes` to "
+                "include them.\n\n"
+            )
+            handle.write("\n".join(f"- {code_span(rel)}" for rel in sorted(skipped)) + "\n")
 
     return len(entries), len(files)

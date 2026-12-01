@@ -19,22 +19,22 @@ import warnings
 from collections.abc import Iterable, Iterator, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 from urllib.parse import urlsplit
 
 from ._deprecation import warn_positional
-from ._terminal import run_main
+from ._terminal import run_main, warn
 from .archive import (
     ARCHIVE_KIND,
     ARCHIVE_VERSION,
     DEFAULT_CHUNK_SIZE,
     emit_json_line,
-    encode_json_line,
+    encode_json_line_with_content,
     open_archive_for_write,
     resolve_compression,
 )
 from .patterns import matches_any, validate_patterns
-from .secret_files import looks_like_secret
+from .secret_files import check_secret
 from .text_encoding import TEXT_ENCODING_CHOICES, path_looks_like_text, should_store_as_utf8
 
 # Text files up to this size may be stored inline as UTF-8; larger files are
@@ -211,28 +211,21 @@ def github_shorthand(source: str) -> tuple[str, str] | None:
     return None
 
 
-def looks_like_git_source(source: str) -> bool:
-    if source.startswith(("http://", "https://", "ssh://", "git@", GITHUB_PREFIX)):
-        return True
-    return source.endswith(".git")
+def clone_url(source: str) -> str | None:
+    """The URL to clone ``source`` from, or None if it is not a remote source.
 
-
-def normalize_source(source: str) -> str:
-    """The URL to clone. Only ``gh:owner/repo`` is expanded to a GitHub URL, so
-    a mistyped local path is never sent to GitHub."""
+    Only ``gh:owner/repo`` is expanded to a GitHub URL, so a mistyped local
+    path is never sent to GitHub.
+    """
     if source.startswith(GITHUB_PREFIX):
-        shorthand = github_shorthand(source[len(GITHUB_PREFIX) :])
+        shorthand = github_shorthand(source.removeprefix(GITHUB_PREFIX))
         if shorthand is None:
             raise SystemExit(f"expected gh:owner/repo, got: {source}")
         owner, repo = shorthand
-        if repo.endswith(".git"):
-            repo = repo[: -len(".git")]
-        return f"https://github.com/{owner}/{repo}.git"
-    return source
-
-
-def warn(message: str) -> None:
-    print(f"warning: {message}", file=sys.stderr)
+        return f"https://github.com/{owner}/{repo.removesuffix('.git')}.git"
+    if source.startswith(("http://", "https://", "ssh://", "git@")) or source.endswith(".git"):
+        return source
+    return None
 
 
 def repo_name_from_source(source: str) -> str:
@@ -244,9 +237,7 @@ def repo_name_from_source(source: str) -> str:
     else:
         repo_path = source
     segments = [segment for segment in repo_path.split("/") if segment]
-    name = segments[-1] if segments else ""
-    if name.endswith(".git"):
-        name = name[: -len(".git")]
+    name = (segments[-1] if segments else "").removesuffix(".git")
     if not name or name in {".", ".."} or "\\" in name or "\0" in name:
         return "repo"
     return name
@@ -264,7 +255,8 @@ def _prepare_source(
             raise SystemExit("--branch can only be used with remote git repositories")
         return path.resolve(), None
 
-    if not looks_like_git_source(source):
+    url = clone_url(source)
+    if url is None:
         if github_shorthand(source) is not None:
             raise SystemExit(
                 f"source does not exist: {source} "
@@ -272,9 +264,8 @@ def _prepare_source(
             )
         raise SystemExit(f"source does not exist and does not look like a git repo: {source}")
 
-    clone_url = normalize_source(source)
     temp_dir = tempfile.mkdtemp(prefix="repo-flat-clone-")
-    clone_path = Path(temp_dir) / repo_name_from_source(source)
+    clone_path = Path(temp_dir) / repo_name_from_source(url)
     command = ["git", "clone"]
     if shallow:
         command.extend(["--depth", "1"])
@@ -282,7 +273,7 @@ def _prepare_source(
         command.extend(["--branch", branch])
     if recurse_submodules:
         command.append("--recurse-submodules")
-    command.extend(["--", clone_url, str(clone_path)])
+    command.extend(["--", url, str(clone_path)])
     # Fail instead of stopping at a username/password prompt.
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     try:
@@ -312,14 +303,12 @@ def safe_relative_path(root: Path, path: Path) -> str:
     rel = path.relative_to(root).as_posix()
     if rel == "." or rel.startswith("../") or rel.startswith("/"):
         raise ValueError(f"unsafe path discovered: {path}")
-    try:
-        rel.encode("utf-8")
-    except UnicodeEncodeError:
-        printable = rel.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="replace")
+    if not is_valid_utf8(rel):
+        shown = rel.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="replace")
         raise ValueError(
-            f"path is not valid UTF-8 and cannot be archived: {printable!r} "
+            f"path is not valid UTF-8 and cannot be archived: {shown!r} "
             "(rename it or exclude it with --exclude)"
-        ) from None
+        )
     return rel
 
 
@@ -364,18 +353,13 @@ def tracked_paths(
     skipped: set[str] | None = None,
 ) -> Iterator[Path]:
     try:
-        result = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-z", "--recurse-submodules"],
-            check=True,
-            capture_output=True,
-        )
+        listing = git_ls_files_raw(root, "--recurse-submodules", failure="git ls-files failed")
     except FileNotFoundError as exc:
         raise SystemExit("git is required for --tracked-only") from exc
-    except subprocess.CalledProcessError as exc:
-        message = exc.stderr.decode("utf-8", errors="replace").strip()
-        raise SystemExit(f"git ls-files failed: {message}") from exc
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
 
-    for raw in result.stdout.split(b"\0"):
+    for raw in listing.split(b"\0"):
         if not raw:
             continue
         rel = raw.decode("utf-8", errors="surrogateescape")
@@ -449,7 +433,12 @@ def gitignored_paths(root: Path) -> set[str] | None:
     return ignored
 
 
-def git_ls_files(worktree: Path, *args: str) -> list[str]:
+def git_ls_files_raw(
+    worktree: Path,
+    *args: str,
+    failure: str = "git ls-files failed while reading .gitignore rules",
+) -> bytes:
+    """The NUL-separated output of ``git ls-files -z ARGS``; ValueError on failure."""
     try:
         result = subprocess.run(
             ["git", "-C", str(worktree), "ls-files", "-z", *args],
@@ -458,9 +447,15 @@ def git_ls_files(worktree: Path, *args: str) -> list[str]:
         )
     except subprocess.CalledProcessError as exc:
         message = exc.stderr.decode("utf-8", errors="replace").strip()
-        raise ValueError(f"git ls-files failed while reading .gitignore rules: {message}") from exc
+        raise ValueError(f"{failure}: {message}") from exc
+    return result.stdout
+
+
+def git_ls_files(worktree: Path, *args: str) -> list[str]:
     return [
-        raw.decode("utf-8", errors="surrogateescape") for raw in result.stdout.split(b"\0") if raw
+        raw.decode("utf-8", errors="surrogateescape")
+        for raw in git_ls_files_raw(worktree, *args).split(b"\0")
+        if raw
     ]
 
 
@@ -492,18 +487,9 @@ def gitlinks(worktree: Path) -> list[str]:
     ``ls-files --stage`` lists the whole index, so lines are filtered as bytes
     and only the (usually few) gitlinks are decoded.
     """
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(worktree), "ls-files", "-z", "--stage", "--", "."],
-            check=True,
-            capture_output=True,
-        )
-    except subprocess.CalledProcessError as exc:
-        message = exc.stderr.decode("utf-8", errors="replace").strip()
-        raise ValueError(f"git ls-files failed while reading .gitignore rules: {message}") from exc
     return [
         raw.partition(b"\t")[2].decode("utf-8", errors="surrogateescape")
-        for raw in result.stdout.split(b"\0")
+        for raw in git_ls_files_raw(worktree, "--stage", "--", ".").split(b"\0")
         if raw.startswith(b"160000 ")
     ]
 
@@ -609,6 +595,15 @@ def walked_paths(
             "(fix its permissions or leave it out with --exclude)",
         ) from exc
 
+    def left_out(rel: str, name: str, is_dir: bool) -> bool:
+        # record_skipped goes last: it records what the default excludes skip.
+        return (
+            (not include_git and is_git_metadata_name(name))
+            or is_excluded(rel, exclude_patterns)
+            or bool(ignored and ignore_key(rel) in ignored)
+            or record_skipped(rel, default_excludes, skipped, is_dir=is_dir)
+        )
+
     for current_root, dir_names, file_names in os.walk(
         start or root, topdown=True, onerror=unreadable
     ):
@@ -622,13 +617,7 @@ def walked_paths(
         for name in sorted(dir_names):
             path = current / name
             rel = f"{rel_current}/{name}" if rel_current else name
-            if not include_git and is_git_metadata_name(name):
-                continue
-            if is_excluded(rel, exclude_patterns):
-                continue
-            if ignored and ignore_key(rel) in ignored:
-                continue
-            if record_skipped(rel, default_excludes, skipped, is_dir=True):
+            if left_out(rel, name, is_dir=True):
                 continue
             if path.is_symlink():
                 symlink_dirs.append(path)
@@ -646,14 +635,8 @@ def walked_paths(
         for name in sorted(file_names):
             path = current / name
             rel = f"{rel_current}/{name}" if rel_current else name
-            if not include_git and is_git_metadata_name(name):
-                # A submodule's or worktree's "gitdir:" pointer file.
-                continue
-            if is_excluded(rel, exclude_patterns):
-                continue
-            if ignored and ignore_key(rel) in ignored:
-                continue
-            if record_skipped(rel, default_excludes, skipped):
+            # A ".git" file is a submodule's or worktree's "gitdir:" pointer.
+            if left_out(rel, name, is_dir=False):
                 continue
             if is_output_file(path, output_path):
                 continue
@@ -738,6 +721,31 @@ def ensure_unchanged(fd: int, before: os.stat_result, rel: str) -> None:
         raise changed_while_packing(rel)
 
 
+def read_exactly(fd: int, before: os.stat_result, rel: str) -> bytes:
+    """Read the whole file, failing if it is not ``before.st_size`` bytes long
+    or changed while it was read."""
+    content = read_up_to(fd, before.st_size + 1)
+    if len(content) != before.st_size:
+        raise changed_while_packing(rel)
+    ensure_unchanged(fd, before, rel)
+    return content
+
+
+def checked_blocks(fd: int, before: os.stat_result, rel: str, block_size: int) -> Iterator[bytes]:
+    """Read the file in blocks, failing if it does not come to exactly
+    ``before.st_size`` bytes or changed while it was read (checked once the
+    last block has been taken)."""
+    total = 0
+    while block := read_up_to(fd, block_size):
+        total += len(block)
+        if total > before.st_size:
+            raise changed_while_packing(rel)
+        yield block
+    if total != before.st_size:
+        raise changed_while_packing(rel)
+    ensure_unchanged(fd, before, rel)
+
+
 def is_text_candidate(rel: str, text_encoding: str) -> bool:
     if text_encoding == "base64":
         return False
@@ -773,10 +781,7 @@ def emit_file_records(
 
         text_candidate = is_text_candidate(rel, text_encoding)
         if format_version == 1 or (text_candidate and expected <= max_inline_text_bytes):
-            content = read_up_to(fd, expected + 1)
-            if len(content) != expected:
-                raise changed_while_packing(rel)
-            ensure_unchanged(fd, before, rel)
+            content = read_exactly(fd, before, rel)
             digest = hashlib.sha256(content).hexdigest()
             record: dict[str, object] = {
                 "type": "file",
@@ -792,25 +797,23 @@ def emit_file_records(
                 return 0, expected
             if format_version == 1:
                 record["encoding"] = "base64"
-                record["content"] = base64.b64encode(content).decode("ascii")
-                emit_json_line(handle, record)
+                content_b64 = base64.b64encode(content).decode("ascii")
+                handle.write(encode_json_line_with_content(record, content_b64))
                 return 0, expected
             blocks: Iterator[bytes] = (
                 content[offset : offset + chunk_size]
                 for offset in range(0, len(content), chunk_size)
             )
         else:
-            blocks = iter(lambda: read_up_to(fd, chunk_size), b"")
+            blocks = checked_blocks(fd, before, rel, chunk_size)
 
-        return emit_chunked_file(handle, fd, before, rel, mode, blocks, spool_dir)
+        return emit_chunked_file(handle, rel, mode, blocks, spool_dir)
     finally:
         os.close(fd)
 
 
 def emit_chunked_file(
     handle: TextIO,
-    fd: int,
-    before: os.stat_result,
     rel: str,
     mode: int,
     blocks: Iterator[bytes],
@@ -821,11 +824,12 @@ def emit_chunked_file(
     The v2 header carries the whole-file hash before its chunks, so chunk
     lines are spooled (in memory up to a limit, then on disk) until the hash
     is known. This keeps the v2 format unchanged and the file read once.
+    ``blocks`` must already guard against the file changing while it is read
+    (see :func:`checked_blocks`).
     ``spool_dir`` should be on the same filesystem as the output archive:
     the default temp dir is often a RAM-backed tmpfs, which would defeat the
     point of spilling large files to disk.
     """
-    expected = before.st_size
     digest = hashlib.sha256()
     total = 0
     chunk_count = 0
@@ -836,24 +840,19 @@ def emit_chunked_file(
     ) as spool:
         for block in blocks:
             total += len(block)
-            if total > expected:
-                raise changed_while_packing(rel)
             digest.update(block)
-            line = encode_json_line(
+            line = encode_json_line_with_content(
                 {
                     "type": "chunk",
                     "path": rel,
                     "index": chunk_count,
                     "size": len(block),
                     "sha256": hashlib.sha256(block).hexdigest(),
-                    "content": base64.b64encode(block).decode("ascii"),
-                }
+                },
+                base64.b64encode(block).decode("ascii"),
             )
             spool.write(line.encode("utf-8"))
             chunk_count += 1
-        if total != expected:
-            raise changed_while_packing(rel)
-        ensure_unchanged(fd, before, rel)
 
         emit_json_line(
             handle,
@@ -1048,18 +1047,19 @@ def atomic_output(output_path: Path, staging_dirs: list[Path] | None = None) -> 
         existing: os.stat_result | None = target.stat()
     except FileNotFoundError:
         existing = None
-    if existing is not None and stat.S_ISREG(existing.st_mode) and not os.access(target, os.W_OK):
+    regular = existing is not None and stat.S_ISREG(existing.st_mode)
+    if regular and not os.access(target, os.W_OK):
         # Renaming would replace a read-only file that opening refuses to touch.
         raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(target))
 
     temp_dir: Path | None = None
-    if existing is None or stat.S_ISREG(existing.st_mode):
+    if existing is None or regular:
         try:
             temp_dir = Path(
                 tempfile.mkdtemp(prefix=f".{target.name}.flat-pack-", dir=target.parent)
             )
         except OSError:
-            temp_dir = None  # e.g. a read-only directory holding a writable file
+            pass  # e.g. a read-only directory holding a writable file: write in place
 
     if temp_dir is None:
         try:
@@ -1082,20 +1082,21 @@ def atomic_output(output_path: Path, staging_dirs: list[Path] | None = None) -> 
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-def spool_dir_for(output_path: Path) -> Path | None:
-    """Where to spool chunk records: next to a regular-file output if that
-    directory is writable (same filesystem, not a RAM-backed /tmp), otherwise
-    the system temp directory (e.g. for /dev/null or a read-only directory).
+@contextlib.contextmanager
+def open_output(
+    output_path: Path,
+    compression: str,
+    staging_dirs: list[Path] | None = None,
+) -> Iterator[TextIO]:
+    """Open an archive or export for writing through :func:`atomic_output`.
+
+    Compression is chosen from ``output_path`` as given, not from a symlink's
+    target or the staging file.
     """
-    try:
-        if not stat.S_ISREG(output_path.stat().st_mode):
-            return None
-    except FileNotFoundError:
-        pass
-    except OSError:
-        return None
-    parent = output_path.parent
-    return parent if os.access(parent, os.W_OK | os.X_OK) else None
+    compression = resolve_compression(output_path, compression)
+    with atomic_output(output_path, staging_dirs) as write_path:
+        with open_archive_for_write(write_path, compression=compression) as handle:
+            yield handle
 
 
 @warn_positional(3)
@@ -1177,12 +1178,7 @@ def build_archive(
     if subdir is not None:
         header["subdir"] = subdir
 
-    entry_count = 0
-    file_count = 0
-    dir_count = 0
-    symlink_count = 0
-    chunk_count = 0
-    byte_count = 0
+    file_count = dir_count = symlink_count = chunk_count = byte_count = 0
 
     # Validate the selection before touching the output, so a rejected
     # command never truncates or removes an existing file. The walk itself is
@@ -1207,67 +1203,58 @@ def build_archive(
         raise ValueError(no_match_message(include_patterns, subdir, tracked=False))
     if first is not None:
         paths = itertools.chain([first], paths)
-    spool_dir = spool_dir_for(output_path)
 
-    # Write to a staging file that replaces the output only once complete, so
-    # a failed or interrupted pack leaves an existing archive untouched.
-    # Chosen from the path asked for, not a symlink's target or the staging file.
-    compression = resolve_compression(output_path, compression)
-    with atomic_output(output_path, staging_dirs) as write_path:
-        with open_archive_for_write(write_path, compression=compression) as handle:
-            emit_json_line(handle, header)
+    # Written to a staging file that replaces the output only once complete,
+    # so a failed or interrupted pack leaves an existing archive untouched.
+    with open_output(output_path, compression, staging_dirs) as handle:
+        # Large files' chunk records are spooled into the staging directory:
+        # on the output's file system, and removed with it.
+        spool_dir = staging_dirs[0] if staging_dirs else None
+        emit_json_line(handle, header)
 
-            for path in paths:
-                if path.is_dir() and not path.is_symlink():
-                    record = dir_record(root, path)
-                    dir_count += 1
-                    emit_json_line(handle, record)
-                elif path.is_symlink():
-                    record = symlink_record(root, path)
-                    symlink_count += 1
-                    emit_json_line(handle, record)
-                else:
-                    rel = safe_relative_path(root, path)
-                    if looks_like_secret(rel):
-                        if fail_on_secrets:
-                            raise ValueError(
-                                f"refusing to pack likely secret file: {rel} "
-                                "(exclude it with --exclude, or drop --fail-on-secrets)"
-                            )
-                        warn(f"packing likely secret file: {rel}")
-                    chunks, size = emit_file_records(
-                        handle,
-                        root,
-                        path,
-                        max_file_bytes,
-                        format_version,
-                        chunk_size,
-                        text_encoding,
-                        max_inline_text_bytes,
-                        spool_dir=spool_dir,
-                    )
-                    chunk_count += chunks
-                    byte_count += size
-                    file_count += 1
-                entry_count += 1
+        for path in paths:
+            if path.is_symlink():
+                emit_json_line(handle, symlink_record(root, path))
+                symlink_count += 1
+            elif path.is_dir():
+                emit_json_line(handle, dir_record(root, path))
+                dir_count += 1
+            else:
+                check_secret(safe_relative_path(root, path), fail_on_secrets)
+                chunks, size = emit_file_records(
+                    handle,
+                    root,
+                    path,
+                    max_file_bytes,
+                    format_version,
+                    chunk_size,
+                    text_encoding,
+                    max_inline_text_bytes,
+                    spool_dir=spool_dir,
+                )
+                chunk_count += chunks
+                byte_count += size
+                file_count += 1
 
-            emit_json_line(
-                handle,
-                {
-                    "type": "end",
-                    "entries": entry_count,
-                    "files": file_count,
-                    "dirs": dir_count,
-                    "symlinks": symlink_count,
-                    "chunks": chunk_count,
-                    "bytes": byte_count,
-                },
-            )
+        entry_count = file_count + dir_count + symlink_count
+        emit_json_line(
+            handle,
+            {
+                "type": "end",
+                "entries": entry_count,
+                "files": file_count,
+                "dirs": dir_count,
+                "symlinks": symlink_count,
+                "chunks": chunk_count,
+                "bytes": byte_count,
+            },
+        )
 
     return entry_count, file_count
 
 
-def _main() -> int:
+@run_main
+def main() -> int:
     args = parse_args()
     temp_dir: str | None = None
     try:
@@ -1281,46 +1268,33 @@ def _main() -> int:
             raise SystemExit(f"source is not a directory: {root}")
 
         output_path = Path(args.output).expanduser().resolve()
+        options: dict[str, Any] = {
+            "root": root,
+            "output_path": output_path,
+            "source_label": args.source,
+            "tracked_only": args.tracked_only,
+            "include_git": args.include_git,
+            "exclude_patterns": args.exclude,
+            "max_file_bytes": args.max_file_bytes,
+            "compression": args.compress,
+            "respect_gitignore": args.respect_gitignore,
+            "fail_on_secrets": args.fail_on_secrets,
+            "include_patterns": args.include,
+            "subdir": args.subdir,
+        }
         if args.output_format == "markdown":
             from .markdown import build_markdown
 
-            entries, files = build_markdown(
-                root=root,
-                output_path=output_path,
-                source_label=args.source,
-                tracked_only=args.tracked_only,
-                include_git=args.include_git,
-                exclude_patterns=args.exclude,
-                max_file_bytes=args.max_file_bytes,
-                compression=args.compress,
-                respect_gitignore=args.respect_gitignore,
-                fail_on_secrets=args.fail_on_secrets,
-                include_patterns=args.include,
-                subdir=args.subdir,
-                default_excludes=args.default_excludes,
+            entries, files = build_markdown(**options, default_excludes=args.default_excludes)
+            kind = "markdown, "
+        else:
+            entries, files = build_archive(
+                **options,
+                format_version=int(args.format_version),
+                chunk_size=args.chunk_size,
+                text_encoding=args.text_encoding,
             )
-            print(f"wrote {output_path} (markdown, {entries} entries, {files} files)")
-            return 0
-        entries, files = build_archive(
-            root=root,
-            output_path=output_path,
-            source_label=args.source,
-            tracked_only=args.tracked_only,
-            include_git=args.include_git,
-            exclude_patterns=args.exclude,
-            max_file_bytes=args.max_file_bytes,
-            format_version=int(args.format_version),
-            chunk_size=args.chunk_size,
-            compression=args.compress,
-            text_encoding=args.text_encoding,
-            respect_gitignore=args.respect_gitignore,
-            fail_on_secrets=args.fail_on_secrets,
-            include_patterns=args.include,
-            subdir=args.subdir,
-        )
-    except (OSError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
+            kind = ""
     finally:
         if temp_dir is not None:
             if args.keep_clone:
@@ -1328,12 +1302,8 @@ def _main() -> int:
             else:
                 shutil.rmtree(temp_dir, ignore_errors=True)
 
-    print(f"wrote {output_path} ({entries} entries, {files} files)")
+    print(f"wrote {output_path} ({kind}{entries} entries, {files} files)")
     return 0
-
-
-def main() -> int:
-    return run_main(_main)
 
 
 if __name__ == "__main__":

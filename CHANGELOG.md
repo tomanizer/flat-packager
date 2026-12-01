@@ -16,6 +16,14 @@ All notable changes to this project are documented in this file.
   directory, a directory containing either, or a directory containing the
   archive being restored. Its help now says the old contents are deleted, not
   merged.
+- gzip archives and exports are written at compression level 6 (as the `gzip`
+  command uses) instead of Python's default 9: about twice as fast for source
+  code, for archives about 1–2% larger.
+- Packing is faster: base64 chunk lines are no longer re-scanned by the JSON
+  encoder, and restoring no longer decodes inline files twice.
+- `flat-pack` warnings and errors escape control characters like the other
+  commands, and a Markdown export whose `--include` matches nothing reports
+  the same message as a JSONL archive.
 
 ### Fixed
 

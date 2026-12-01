@@ -47,7 +47,9 @@ def open_archive_for_write(
     compression: str = "auto",
 ) -> TextIO:
     if should_compress(path, compression):
-        return gzip.open(path, "wt", encoding="utf-8", newline="\n")
+        # Level 6, as the gzip command uses: several times faster than
+        # Python's default of 9 for about 1% larger archives.
+        return gzip.open(path, "wt", compresslevel=6, encoding="utf-8", newline="\n")
     return path.open("w", encoding="utf-8", newline="\n")
 
 
@@ -59,6 +61,17 @@ def open_archive_for_read(path: Path) -> TextIO:
 
 def encode_json_line(payload: dict[str, object]) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n"
+
+
+def encode_json_line_with_content(payload: dict[str, object], content: str) -> str:
+    """``encode_json_line({**payload, "content": content})`` for base64 ``content``.
+
+    Base64 never needs JSON escaping, so the (possibly megabytes long) string
+    is not scanned again. With sorted keys "content" comes first, as every
+    other key of file and chunk records sorts after it.
+    """
+    assert payload and min(payload) > "content"
+    return '{"content":"' + content + '",' + encode_json_line(payload)[1:]
 
 
 def emit_json_line(handle: TextIO, payload: dict[str, object]) -> None:
