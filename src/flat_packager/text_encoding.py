@@ -64,6 +64,34 @@ TEXT_FILENAMES = frozenset(
     }
 )
 
+# Dotfiles have no suffix as far as PurePosixPath is concerned
+# (PurePosixPath(".gitignore").suffix == ""), so match them by exact name.
+TEXT_DOTFILES = frozenset(
+    {
+        ".bashrc",
+        ".clang-format",
+        ".dockerignore",
+        ".editorconfig",
+        ".env",
+        ".eslintignore",
+        ".eslintrc",
+        ".flake8",
+        ".gitattributes",
+        ".gitignore",
+        ".gitmodules",
+        ".mailmap",
+        ".npmignore",
+        ".npmrc",
+        ".nvmrc",
+        ".prettierignore",
+        ".prettierrc",
+        ".pylintrc",
+        ".python-version",
+        ".tool-versions",
+        ".zshrc",
+    }
+)
+
 TEXT_ENCODING_CHOICES = frozenset({"base64", "auto", "utf8"})
 
 
@@ -82,6 +110,11 @@ def path_looks_like_text(rel_path: str) -> bool:
     if name in TEXT_FILENAMES:
         return True
     if name.startswith("README."):
+        return True
+    if name.lower() in TEXT_DOTFILES:
+        return True
+    if name.lower().startswith(".env."):
+        # .env.example, .env.local, .env.production, ...
         return True
     suffix = PurePosixPath(rel_path).suffix.lower()
     return suffix in TEXT_EXTENSIONS
