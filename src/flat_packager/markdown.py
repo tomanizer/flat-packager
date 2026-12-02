@@ -17,20 +17,12 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import TextIO
 
+from ._output import open_output
+from ._read import checked_blocks, open_source_file, read_exactly, validate_regular_file
+from ._selection import checked_rel, git_rev_parse, normalise_selection, select_paths
 from ._terminal import human_size
 from .archive import MARKDOWN_MARKER
-from .pack import (
-    DEFAULT_MAX_INLINE_TEXT_BYTES,
-    checked_blocks,
-    checked_rel,
-    git_rev_parse,
-    normalise_selection,
-    open_output,
-    open_source_file,
-    read_exactly,
-    select_paths,
-    validate_regular_file,
-)
+from .pack import DEFAULT_MAX_INLINE_TEXT_BYTES
 from .secret_files import check_secret
 from .text_encoding import bytes_look_like_utf8_text
 
