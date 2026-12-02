@@ -18,8 +18,9 @@ import unicodedata
 import warnings
 from collections.abc import Iterable, Iterator, Sequence
 from datetime import datetime, timezone
+from operator import attrgetter, itemgetter
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, NoReturn, TextIO, TypeVar
 from urllib.parse import urlsplit
 
 from ._deprecation import warn_positional
@@ -35,7 +36,9 @@ from .archive import (
 )
 from .patterns import matches_any, validate_patterns
 from .secret_files import check_secret
-from .text_encoding import TEXT_ENCODING_CHOICES, path_looks_like_text, should_store_as_utf8
+from .text_encoding import TEXT_ENCODING_CHOICES, bytes_look_like_utf8_text, is_text_candidate
+
+T = TypeVar("T")
 
 # Text files up to this size may be stored inline as UTF-8; larger files are
 # always chunked so packing never holds a large file in memory.
@@ -299,9 +302,19 @@ def is_valid_utf8(rel: str) -> bool:
     return True
 
 
+# What select_paths yields for each entry: its root-relative POSIX path (not
+# yet checked: see checked_rel), its filesystem path, and its kind.
+DIR, FILE, SYMLINK = "dir", "file", "symlink"
+Selected = tuple[str, str, str]
+
+
 def safe_relative_path(root: Path, path: Path) -> str:
-    rel = path.relative_to(root).as_posix()
-    if rel == "." or rel.startswith("../") or rel.startswith("/"):
+    return checked_rel(path.relative_to(root).as_posix(), path)
+
+
+def checked_rel(rel: str, path: str | Path) -> str:
+    """Return ``rel`` if it is safe to archive: inside the root and valid UTF-8."""
+    if rel in ("", ".") or rel.startswith(("../", "/")):
         raise ValueError(f"unsafe path discovered: {path}")
     if not is_valid_utf8(rel):
         shown = rel.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="replace")
@@ -312,14 +325,15 @@ def safe_relative_path(root: Path, path: Path) -> str:
     return rel
 
 
-def is_output_file(path: Path, output_path: Path) -> bool:
-    """True if ``path`` is the archive being written (not a symlink to it)."""
-    if path.is_symlink():
-        return False
+def file_identity(path: str | Path) -> tuple[int, int] | None:
+    """``(st_dev, st_ino)`` of ``path`` (following symlinks), or None if it
+    cannot be stat'ed. Two paths are the same file (``os.path.samefile``)
+    exactly when both identities are known and equal."""
     try:
-        return os.path.samefile(path, output_path)
+        metadata = os.stat(path)
     except OSError:
-        return False
+        return None
+    return metadata.st_dev, metadata.st_ino
 
 
 def record_skipped(
@@ -347,40 +361,45 @@ def record_skipped(
 
 def tracked_paths(
     root: Path,
+    *,
     exclude_patterns: list[str],
-    output_path: Path | None = None,
-    default_excludes: Sequence[str] = (),
-    skipped: set[str] | None = None,
-) -> Iterator[Path]:
+    output_path: Path,
+    default_excludes: Sequence[str],
+    skipped: set[str] | None,
+) -> Iterator[Selected]:
     try:
-        listing = git_ls_files_raw(root, "--recurse-submodules", failure="git ls-files failed")
+        listing = git_ls_files(root, "--recurse-submodules", failure="git ls-files failed")
     except FileNotFoundError as exc:
         raise SystemExit("git is required for --tracked-only") from exc
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
 
-    for raw in listing.split(b"\0"):
-        if not raw:
-            continue
-        rel = raw.decode("utf-8", errors="surrogateescape")
+    # The whole list is read before the output is opened, so one stat will do.
+    output_id = file_identity(output_path)
+    root_str = os.fspath(root)
+    for rel in listing:
         if is_excluded(rel, exclude_patterns):
             continue
         if record_skipped(rel, default_excludes, skipped):
             continue
-        path = root / rel
-        if not os.path.lexists(path):
+        path = os.path.join(root_str, rel)
+        try:
+            metadata = os.lstat(path)
+        except OSError:
             warn(f"skipping tracked file missing from the working tree: {rel}")
             continue
-        if path.is_dir() and not path.is_symlink():
+        if stat.S_ISDIR(metadata.st_mode):
             # ls-files lists files only; a directory here is a submodule
             # gitlink whose contents are not checked out.
             warn(
                 f"submodule {rel} is not checked out; packing it as an empty "
                 "directory (run 'git submodule update --init' to include it)"
             )
-        elif output_path is not None and is_output_file(path, output_path):
-            continue
-        yield path
+            yield rel, path, DIR
+        elif stat.S_ISLNK(metadata.st_mode):
+            yield rel, path, SYMLINK
+        elif output_id is None or (metadata.st_dev, metadata.st_ino) != output_id:
+            yield rel, path, FILE
 
 
 def gitignored_paths(root: Path) -> set[str] | None:
@@ -389,36 +408,21 @@ def gitignored_paths(root: Path) -> set[str] | None:
     Ignored directories are returned as a single entry (``git ls-files
     --directory``), so callers must prune them rather than look up each file.
     """
-    try:
-        check = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
-    except FileNotFoundError:
+    if git_rev_parse(root, "--is-inside-work-tree") != "true":
         return None
-    if check.returncode != 0 or check.stdout.strip() != b"true":
-        return None
-
-    toplevel = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    )
-    toplevel_path = toplevel.stdout.decode("utf-8", errors="surrogateescape").strip()
-    if toplevel.returncode != 0 or not toplevel_path:
+    toplevel_path = git_rev_parse(root, "--show-toplevel")
+    if toplevel_path is None:
         return None
     if Path(toplevel_path).resolve() != root.resolve():
         # The source is a subdirectory of an enclosing repository. Only apply
         # that repository's ignore rules if the source is actually part of it;
         # otherwise (e.g. a project under a home-directory dotfiles repo that
         # ignores '*') they could silently drop every file.
-        tracked = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-z", "--", "."],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
-        if tracked.returncode != 0 or not tracked.stdout:
+        try:
+            tracked = git_ls_files_raw(root, "--", ".")
+        except ValueError:
+            tracked = b""
+        if not tracked:
             warn(
                 f"source is inside the git repository at {toplevel_path} but has no "
                 "tracked files there; not applying its .gitignore rules"
@@ -433,11 +437,25 @@ def gitignored_paths(root: Path) -> set[str] | None:
     return ignored
 
 
-def git_ls_files_raw(
-    worktree: Path,
-    *args: str,
-    failure: str = "git ls-files failed while reading .gitignore rules",
-) -> bytes:
+def git_rev_parse(root: Path, *args: str) -> str | None:
+    """The output of ``git rev-parse ARGS`` in ``root``, or None if git is
+    missing, fails or prints nothing."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", *args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+    except FileNotFoundError:
+        return None
+    output = result.stdout.decode("utf-8", errors="surrogateescape").strip()
+    return output if result.returncode == 0 and output else None
+
+
+_LS_FILES_FAILURE = "git ls-files failed while reading .gitignore rules"
+
+
+def git_ls_files_raw(worktree: Path, *args: str, failure: str = _LS_FILES_FAILURE) -> bytes:
     """The NUL-separated output of ``git ls-files -z ARGS``; ValueError on failure."""
     try:
         result = subprocess.run(
@@ -451,10 +469,10 @@ def git_ls_files_raw(
     return result.stdout
 
 
-def git_ls_files(worktree: Path, *args: str) -> list[str]:
+def git_ls_files(worktree: Path, *args: str, failure: str = _LS_FILES_FAILURE) -> list[str]:
     return [
         raw.decode("utf-8", errors="surrogateescape")
-        for raw in git_ls_files_raw(worktree, *args).split(b"\0")
+        for raw in git_ls_files_raw(worktree, *args, failure=failure).split(b"\0")
         if raw
     ]
 
@@ -554,35 +572,55 @@ def is_under(rel: str, directory: str) -> bool:
     return rel == directory or rel.startswith(directory + "/")
 
 
-def with_parent_dirs(root: Path, entries: Iterable[Path]) -> Iterator[Path]:
+def missing_parents(root_str: str, rel: str, emitted: set[str]) -> Iterator[Selected]:
+    """Yield the ancestors of ``rel`` not in ``emitted``, top-down, adding them.
+
+    ``emitted`` must hold every ancestor of each of its members.
+    """
+    parts = rel.split("/")
+    for index in range(1, len(parts)):
+        parent = "/".join(parts[:index])
+        if parent not in emitted:
+            emitted.add(parent)
+            yield parent, os.path.join(root_str, parent), DIR
+
+
+def with_parent_dirs(root: Path, entries: Iterable[Selected]) -> Iterator[Selected]:
     """Yield ``entries`` preceded by any parent directories not yet yielded."""
-    emitted: set[Path] = set()
-    for path in entries:
-        parts = path.relative_to(root).parts
-        for index in range(1, len(parts)):
-            parent = root.joinpath(*parts[:index])
-            if parent not in emitted:
-                emitted.add(parent)
-                yield parent
-        if path.is_dir() and not path.is_symlink():
-            if path in emitted:
+    root_str = os.fspath(root)
+    emitted: set[str] = set()
+    last_parent = ""
+    for entry in entries:
+        rel, _path, kind = entry
+        parent = rel.rpartition("/")[0]
+        if parent != last_parent:
+            # Walk order keeps siblings together, so this is rarely taken.
+            if parent and parent not in emitted:
+                yield from missing_parents(root_str, rel, emitted)
+            last_parent = parent
+        if kind == DIR:
+            if rel in emitted:
                 continue
-            emitted.add(path)
-        yield path
+            emitted.add(rel)
+        yield entry
 
 
 def walked_paths(
     root: Path,
+    *,
     output_path: Path,
     include_git: bool,
     exclude_patterns: list[str],
-    ignored: set[str] | None = None,
-    start: Path | None = None,
-    default_excludes: Sequence[str] = (),
-    skipped: set[str] | None = None,
-    staging_dirs: Sequence[Path] = (),
-) -> Iterator[Path]:
-    def unreadable(exc: OSError) -> None:
+    ignored: set[str] | None,
+    start: Path | None,
+    default_excludes: Sequence[str],
+    skipped: set[str] | None,
+    staging_dirs: Sequence[Path],
+) -> Iterator[Selected]:
+    root_str = os.fspath(root)
+    prefix_len = len(os.path.join(root_str, ""))
+
+    def unreadable(exc: OSError) -> NoReturn:
         # os.walk would otherwise skip the directory, and everything in it, silently.
         where = exc.filename if exc.filename is not None else start or root
         try:
@@ -604,62 +642,78 @@ def walked_paths(
             or record_skipped(rel, default_excludes, skipped, is_dir=is_dir)
         )
 
-    for current_root, dir_names, file_names in os.walk(
-        start or root, topdown=True, onerror=unreadable
-    ):
-        current = Path(current_root)
+    name_of = attrgetter("name")
+    # Same order as os.walk(topdown=True) with sorted names: depth first.
+    stack = [os.fspath(start or root)]
+    while stack:
+        current = stack.pop()
         # Names are validated as UTF-8 only when a path is emitted, so entries
         # that --include leaves out cannot fail the pack.
-        rel_current = "" if current == root else current.relative_to(root).as_posix()
+        rel_current = current[prefix_len:].replace(os.sep, "/") if current != root_str else ""
+        try:
+            with os.scandir(current) as scan:
+                listing = list(scan)
+        except OSError as exc:
+            unreadable(exc)
+        # Read after the listing: the output can appear once the walk has started.
+        output_id = file_identity(output_path)
+
+        dirs: list[os.DirEntry[str]] = []
+        files: list[os.DirEntry[str]] = []
+        for entry in listing:
+            try:
+                is_dir = entry.is_dir()
+            except OSError:
+                is_dir = False
+            (dirs if is_dir else files).append(entry)
+        dirs.sort(key=name_of)
+        files.sort(key=name_of)
 
         kept_dirs = []
         symlink_dirs = []
-        for name in sorted(dir_names):
-            path = current / name
+        for entry in dirs:
+            name = entry.name
             rel = f"{rel_current}/{name}" if rel_current else name
             if left_out(rel, name, is_dir=True):
                 continue
-            if path.is_symlink():
-                symlink_dirs.append(path)
+            if entry.is_symlink():
+                symlink_dirs.append((rel, entry.path, SYMLINK))
                 continue
-            if is_staging_dir(path, staging_dirs):
+            if is_staging_dir(entry.path, staging_dirs):
                 continue
-            kept_dirs.append(name)
-        dir_names[:] = kept_dirs
+            kept_dirs.append(entry.path)
+        stack.extend(reversed(kept_dirs))
 
-        if current != root:
-            yield current
+        if current != root_str:
+            yield rel_current, current, DIR
 
         yield from symlink_dirs
 
-        for name in sorted(file_names):
-            path = current / name
+        for entry in files:
+            name = entry.name
             rel = f"{rel_current}/{name}" if rel_current else name
             # A ".git" file is a submodule's or worktree's "gitdir:" pointer.
             if left_out(rel, name, is_dir=False):
                 continue
-            if is_output_file(path, output_path):
-                continue
-            yield path
+            if entry.is_symlink():
+                yield rel, entry.path, SYMLINK
+            elif output_id is None or file_identity(entry.path) != output_id:
+                yield rel, entry.path, FILE
 
 
-def parent_dirs_for_tracked_files(root: Path, files: Iterable[Path]) -> list[Path]:
-    seen: set[Path] = set()
-    ordered: list[Path] = []
-    for file_path in files:
-        for parent in reversed(file_path.relative_to(root).parents):
-            if parent == Path("."):
-                continue
-            full_parent = root / parent
-            if full_parent not in seen:
-                seen.add(full_parent)
-                ordered.append(full_parent)
-    return ordered
+def parent_dirs_for_tracked_files(root: Path, files: Iterable[Selected]) -> list[Selected]:
+    root_str = os.fspath(root)
+    seen: set[str] = {""}
+    ordered: list[Selected] = []
+    for rel, _path, _kind in files:
+        if rel.rpartition("/")[0] not in seen:
+            ordered.extend(missing_parents(root_str, rel, seen))
+    # A tracked directory may have been replaced by a symlink in the work tree.
+    return [(rel, path, SYMLINK if os.path.islink(path) else DIR) for rel, path, _kind in ordered]
 
 
-def symlink_record(root: Path, path: Path) -> dict[str, object]:
-    rel = safe_relative_path(root, path)
-    metadata = path.lstat()
+def symlink_record(path: str | Path, rel: str) -> dict[str, object]:
+    metadata = os.lstat(path)
     mode = stat.S_IMODE(metadata.st_mode)
 
     return {
@@ -693,7 +747,7 @@ def changed_while_packing(rel: str) -> ValueError:
     )
 
 
-def open_source_file(path: Path, rel: str) -> int:
+def open_source_file(path: str | Path, rel: str) -> int:
     try:
         return os.open(path, _SOURCE_OPEN_FLAGS)
     except OSError as exc:
@@ -746,16 +800,10 @@ def checked_blocks(fd: int, before: os.stat_result, rel: str, block_size: int) -
     ensure_unchanged(fd, before, rel)
 
 
-def is_text_candidate(rel: str, text_encoding: str) -> bool:
-    if text_encoding == "base64":
-        return False
-    return text_encoding == "utf8" or path_looks_like_text(rel)
-
-
 def emit_file_records(
     handle: TextIO,
-    root: Path,
-    path: Path,
+    path: str | Path,
+    rel: str,
     max_file_bytes: int | None,
     format_version: int,
     chunk_size: int,
@@ -771,7 +819,6 @@ def emit_file_records(
     Only inline records (format v1, or UTF-8 text up to
     ``max_inline_text_bytes``) hold a whole file in memory.
     """
-    rel = safe_relative_path(root, path)
     fd = open_source_file(path, rel)
     try:
         before = os.fstat(fd)
@@ -790,7 +837,7 @@ def emit_file_records(
                 "size": expected,
                 "sha256": digest,
             }
-            if should_store_as_utf8(rel, content, text_encoding):
+            if text_candidate and bytes_look_like_utf8_text(content):
                 record["encoding"] = "utf8"
                 record["content"] = content.decode("utf-8")
                 emit_json_line(handle, record)
@@ -873,11 +920,11 @@ def emit_chunked_file(
     return chunk_count, total
 
 
-def dir_record(root: Path, path: Path) -> dict[str, object]:
-    metadata = path.lstat()
+def dir_record(path: str | Path, rel: str) -> dict[str, object]:
+    metadata = os.lstat(path)
     return {
         "type": "dir",
-        "path": safe_relative_path(root, path),
+        "path": rel,
         "mode": stat.S_IMODE(metadata.st_mode),
     }
 
@@ -925,17 +972,19 @@ def select_paths(
     default_excludes: Sequence[str] = (),
     skipped: set[str] | None = None,
     staging_dirs: Sequence[Path] = (),
-) -> Iterator[Path]:
+) -> Iterator[Selected]:
     """Return the directories, files and symlinks to pack, parents first.
 
     Options must already be validated with :func:`normalise_selection`.
     Paths matching ``default_excludes`` are left out and, if ``skipped`` is
     given, recorded there (directories with a trailing ``/``).
 
-    This is not a generator: option errors, the git queries and (for
-    ``tracked_only``) the file list are raised or computed by the call itself,
-    so callers can call it before they open, and truncate, the output.
+    This is not a generator: option errors, the git queries, "--include
+    matched nothing" and (for ``tracked_only``) the file list are raised or
+    computed by the call itself, so callers can call it before they open, and
+    truncate, the output.
     """
+    output_path = output_path.resolve()
     if (
         subdir is not None
         and not include_git
@@ -957,13 +1006,17 @@ def select_paths(
     if tracked_only:
         files = sorted(
             (
-                path
-                for path in tracked_paths(
-                    root, exclude_patterns, output_path.resolve(), default_excludes, skipped
+                entry
+                for entry in tracked_paths(
+                    root,
+                    exclude_patterns=exclude_patterns,
+                    output_path=output_path,
+                    default_excludes=default_excludes,
+                    skipped=skipped,
                 )
-                if selected(path.relative_to(root).as_posix())
+                if selected(entry[0])
             ),
-            key=lambda p: p.as_posix(),
+            key=itemgetter(0),
         )
         if not files and (include_patterns or subdir is not None):
             raise ValueError(no_match_message(include_patterns, subdir, tracked=True))
@@ -980,21 +1033,23 @@ def select_paths(
         start = root.joinpath(*parts)
     walked = walked_paths(
         root,
-        output_path.resolve(),
-        include_git,
-        exclude_patterns,
-        ignored,
-        start,
-        default_excludes,
-        skipped,
-        staging_dirs,
+        output_path=output_path,
+        include_git=include_git,
+        exclude_patterns=exclude_patterns,
+        ignored=ignored,
+        start=start,
+        default_excludes=default_excludes,
+        skipped=skipped,
+        staging_dirs=staging_dirs,
     )
     if include_patterns:
-        walked = (
-            path
-            for path in walked
-            if matches_any(path.relative_to(root).as_posix(), include_patterns)
-        )
+        walked = (entry for entry in walked if matches_any(entry[0], include_patterns))
+        # Take the first match now, so "matched nothing" is reported by this
+        # call, before the caller opens the output.
+        first = next(walked, None)
+        if first is None:
+            raise ValueError(no_match_message(include_patterns, subdir, tracked=False))
+        walked = itertools.chain([first], walked)
     return with_parent_dirs(root, walked)
 
 
@@ -1012,12 +1067,12 @@ def remove_failed_output(output_path: Path) -> None:
         pass
 
 
-def is_staging_dir(path: Path, staging_dirs: Sequence[Path]) -> bool:
+def is_staging_dir(path: str | Path, staging_dirs: Sequence[Path]) -> bool:
     """True if ``path`` is a staging directory :func:`atomic_output` created
     for this run, so a pack written inside its own source tree does not pick
     up its own half-written output."""
     for staging in staging_dirs:
-        if path.name == staging.name:
+        if os.path.basename(path) == staging.name:
             try:
                 if os.path.samefile(path, staging):
                     return True
@@ -1099,6 +1154,46 @@ def open_output(
             yield handle
 
 
+def _deprecated_default(name: str, value: T | None, old: T, new: T) -> T:
+    """``value``, or ``old`` with a DeprecationWarning that 1.0 will use ``new``."""
+    if value is not None:
+        return value
+    warnings.warn(
+        f"build_archive(): {name} defaults to {old!r} but will default to {new!r} "
+        f"in 1.0; pass {name} explicitly",
+        DeprecationWarning,
+        stacklevel=4,  # past this helper, build_archive and warn_positional
+    )
+    return old
+
+
+def archive_header(
+    root: Path,
+    source_label: str,
+    tracked_only: bool,
+    format_version: int,
+    chunk_size: int,
+    text_encoding: str,
+    subdir: str | None,
+) -> dict[str, object]:
+    header: dict[str, object] = {
+        "type": ARCHIVE_KIND,
+        "version": format_version,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "source": source_label,
+        "root_name": root.name,
+        "tracked_only": tracked_only,
+        "format": "chunked-jsonl" if format_version == 2 else "inline-jsonl",
+    }
+    if format_version == 2:
+        header["chunk_size"] = chunk_size
+    if text_encoding != "base64":
+        header["text_encoding"] = text_encoding
+    if subdir is not None:
+        header["subdir"] = subdir
+    return header
+
+
 @warn_positional(3)
 def build_archive(
     root: Path,
@@ -1132,22 +1227,8 @@ def build_archive(
     Leaving ``text_encoding`` (``"base64"``) or ``respect_gitignore`` (``False``)
     unset is deprecated: their defaults change to ``"auto"`` and ``True`` in 1.0.
     """
-    if text_encoding is None:
-        warnings.warn(
-            "build_archive(): text_encoding defaults to 'base64' but will default to 'auto' "
-            "in 1.0; pass text_encoding explicitly",
-            DeprecationWarning,
-            stacklevel=3,
-        )
-        text_encoding = "base64"
-    if respect_gitignore is None:
-        warnings.warn(
-            "build_archive(): respect_gitignore defaults to False but will default to True "
-            "in 1.0; pass respect_gitignore explicitly",
-            DeprecationWarning,
-            stacklevel=3,
-        )
-        respect_gitignore = False
+    text_encoding = _deprecated_default("text_encoding", text_encoding, "base64", "auto")
+    respect_gitignore = _deprecated_default("respect_gitignore", respect_gitignore, False, True)
     if exclude_patterns is None:
         exclude_patterns = []
     if format_version not in (1, 2):
@@ -1162,27 +1243,16 @@ def build_archive(
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    header = {
-        "type": ARCHIVE_KIND,
-        "version": format_version,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "source": source_label,
-        "root_name": root.name,
-        "tracked_only": tracked_only,
-        "format": "chunked-jsonl" if format_version == 2 else "inline-jsonl",
-    }
-    if format_version == 2:
-        header["chunk_size"] = chunk_size
-    if text_encoding != "base64":
-        header["text_encoding"] = text_encoding
-    if subdir is not None:
-        header["subdir"] = subdir
+    header = archive_header(
+        root, source_label, tracked_only, format_version, chunk_size, text_encoding, subdir
+    )
 
     file_count = dir_count = symlink_count = chunk_count = byte_count = 0
 
-    # Validate the selection before touching the output, so a rejected
-    # command never truncates or removes an existing file. The walk itself is
-    # lazy: it skips the staging directory atomic_output adds to this list.
+    # Validate the selection (including "--include matched nothing") before
+    # touching the output, so a rejected command never truncates or removes an
+    # existing file. The walk itself is lazy: it skips the staging directory
+    # atomic_output adds to this list.
     staging_dirs: list[Path] = []
     paths = select_paths(
         root,
@@ -1196,14 +1266,6 @@ def build_archive(
         staging_dirs=staging_dirs,
     )
 
-    # Find the first selected path before opening, so "--include matched
-    # nothing" is also reported without truncating an existing file.
-    first = next(paths, None)
-    if first is None and include_patterns:
-        raise ValueError(no_match_message(include_patterns, subdir, tracked=False))
-    if first is not None:
-        paths = itertools.chain([first], paths)
-
     # Written to a staging file that replaces the output only once complete,
     # so a failed or interrupted pack leaves an existing archive untouched.
     with open_output(output_path, compression, staging_dirs) as handle:
@@ -1212,19 +1274,20 @@ def build_archive(
         spool_dir = staging_dirs[0] if staging_dirs else None
         emit_json_line(handle, header)
 
-        for path in paths:
-            if path.is_symlink():
-                emit_json_line(handle, symlink_record(root, path))
+        for rel, path, kind in paths:
+            rel = checked_rel(rel, path)
+            if kind == SYMLINK:
+                emit_json_line(handle, symlink_record(path, rel))
                 symlink_count += 1
-            elif path.is_dir():
-                emit_json_line(handle, dir_record(root, path))
+            elif kind == DIR:
+                emit_json_line(handle, dir_record(path, rel))
                 dir_count += 1
             else:
-                check_secret(safe_relative_path(root, path), fail_on_secrets)
+                check_secret(rel, fail_on_secrets)
                 chunks, size = emit_file_records(
                     handle,
-                    root,
                     path,
+                    rel,
                     max_file_bytes,
                     format_version,
                     chunk_size,
