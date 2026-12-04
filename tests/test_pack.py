@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from flat_packager._selection import is_excluded, safe_relative_path
+from flat_packager._selection import is_excluded, safe_relative_path, select_paths
 from flat_packager.archive import read_json_lines
 from flat_packager.pack import (
     _prepare_source,
@@ -345,6 +345,38 @@ class SourceTests(unittest.TestCase):
         run.assert_not_called()
         self.assertIsNone(temp_dir)
         self.assertEqual(path, (self.work_dir / "owner" / "repo").resolve())
+
+
+class WalkRaceTests(PackTestCase):
+    def test_directory_swapped_for_symlink_mid_walk_is_not_followed(self) -> None:
+        outside = self.work_dir / "outside"
+        outside.mkdir()
+        (outside / "secret.txt").write_text("s\n")
+        child = self.source / "a" / "child"
+        child.mkdir(parents=True)
+        (child / "inner.txt").write_text("i\n")
+        paths = select_paths(
+            self.source,
+            self.archive,
+            tracked_only=False,
+            include_git=False,
+            exclude_patterns=[],
+            respect_gitignore=False,
+            include_patterns=[],
+            subdir=None,
+        )
+        emitted = []
+        with self.assertRaisesRegex(ValueError, "a/child changed while packing"):
+            for rel, _path, _kind in paths:
+                emitted.append(rel)
+                if rel == "a":
+                    # "a" has been listed, so "a/child" is queued as a directory.
+                    child.rename(self.work_dir / "moved")
+                    try:
+                        child.symlink_to(outside, target_is_directory=True)
+                    except OSError as exc:
+                        self.skipTest(f"cannot create symlinks: {exc}")
+        self.assertNotIn("a/child/secret.txt", emitted)
 
 
 class FilenameTests(PackTestCase):

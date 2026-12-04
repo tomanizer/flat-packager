@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import NoReturn
 
 from ._output import is_staging_dir
+from ._read import changed_while_packing
 from ._terminal import warn
 from .patterns import matches_any, validate_patterns
 
@@ -384,12 +385,17 @@ def walked_paths(
 
     name_of = attrgetter("name")
     # Same order as os.walk(topdown=True) with sorted names: depth first.
-    stack = [os.fspath(start or root)]
+    start_str = os.fspath(start or root)
+    stack = [start_str]
     while stack:
         current = stack.pop()
         # Names are validated as UTF-8 only when a path is emitted, so entries
         # that --include leaves out cannot fail the pack.
         rel_current = current[prefix_len:].replace(os.sep, "/") if current != root_str else ""
+        # A directory replaced by a symlink after its parent was listed must
+        # not be followed out of the tree.
+        if current != start_str and os.path.islink(current):
+            raise changed_while_packing(rel_current)
         try:
             with os.scandir(current) as scan:
                 listing = list(scan)
