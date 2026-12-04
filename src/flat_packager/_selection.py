@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import NoReturn
 
 from ._output import is_staging_dir
+from ._read import changed_while_packing
 from ._terminal import warn
 from .patterns import matches_any, validate_patterns
 
@@ -99,6 +100,7 @@ def tracked_paths(
     *,
     exclude_patterns: list[str],
     output_path: Path,
+    subdir: str | None,
     default_excludes: Sequence[str],
     skipped: set[str] | None,
 ) -> Iterator[Selected]:
@@ -113,6 +115,10 @@ def tracked_paths(
     output_id = file_identity(output_path)
     root_str = os.fspath(root)
     for rel in listing:
+        # Leave out paths outside the subdir first, so the default excludes
+        # do not record them as skipped.
+        if subdir is not None and not is_under(rel, subdir):
+            continue
         if is_excluded(rel, exclude_patterns):
             continue
         if record_skipped(rel, default_excludes, skipped):
@@ -379,12 +385,17 @@ def walked_paths(
 
     name_of = attrgetter("name")
     # Same order as os.walk(topdown=True) with sorted names: depth first.
-    stack = [os.fspath(start or root)]
+    start_str = os.fspath(start or root)
+    stack = [start_str]
     while stack:
         current = stack.pop()
         # Names are validated as UTF-8 only when a path is emitted, so entries
         # that --include leaves out cannot fail the pack.
         rel_current = current[prefix_len:].replace(os.sep, "/") if current != root_str else ""
+        # A directory replaced by a symlink after its parent was listed must
+        # not be followed out of the tree.
+        if current != start_str and os.path.islink(current):
+            raise changed_while_packing(rel_current)
         try:
             with os.scandir(current) as scan:
                 listing = list(scan)
@@ -516,11 +527,6 @@ def select_paths(
             "(use --no-default-excludes)"
         )
 
-    def selected(rel: str) -> bool:
-        if subdir is not None and not is_under(rel, subdir):
-            return False
-        return not include_patterns or matches_any(rel, include_patterns)
-
     if tracked_only:
         files = sorted(
             (
@@ -529,10 +535,11 @@ def select_paths(
                     root,
                     exclude_patterns=exclude_patterns,
                     output_path=output_path,
+                    subdir=subdir,
                     default_excludes=default_excludes,
                     skipped=skipped,
                 )
-                if selected(entry[0])
+                if not include_patterns or matches_any(entry[0], include_patterns)
             ),
             key=itemgetter(0),
         )

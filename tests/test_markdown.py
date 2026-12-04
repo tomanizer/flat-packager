@@ -227,6 +227,18 @@ class MarkdownSelectionTests(MarkdownTestCase):
         text = render(self.source, self.output, include_patterns=["*.py"])
         self.assertIn("keep.py", text)
 
+    def test_tracked_subdir_only_reports_skipped_paths_inside_it(self) -> None:
+        for rel in ("src/app.py", "src/node_modules/dep.js", "node_modules/top.js"):
+            path = self.source / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x\n")
+        for command in (["init", "-q"], ["add", "."]):
+            subprocess.run(["git", "-C", str(self.source), *command], check=True)
+        text = render(self.source, self.output, tracked_only=True, subdir="src")
+        skipped = text.split("## Skipped by default excludes", 1)[1]
+        self.assertIn("`src/node_modules/`", skipped)
+        self.assertNotIn("`node_modules/`", skipped)
+
     def test_rejected_subdir_leaves_existing_output_alone(self) -> None:
         (self.source / ".git").mkdir()
         (self.source / ".git" / "HEAD").write_text("ref: refs/heads/main\n")

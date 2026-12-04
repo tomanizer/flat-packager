@@ -268,13 +268,16 @@ def _prepare_source(
     # Fail instead of stopping at a username/password prompt.
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     try:
-        subprocess.run(command, check=True, env=env)
-    except FileNotFoundError as exc:
+        try:
+            subprocess.run(command, check=True, env=env)
+        except FileNotFoundError as exc:
+            raise SystemExit("git is required to clone remote repositories") from exc
+        except subprocess.CalledProcessError as exc:
+            raise SystemExit(f"git clone failed with exit code {exc.returncode}") from exc
+    except BaseException:
+        # Including Ctrl-C: the caller only removes the clone once it has it.
         shutil.rmtree(temp_dir, ignore_errors=True)
-        raise SystemExit("git is required to clone remote repositories") from exc
-    except subprocess.CalledProcessError as exc:
-        shutil.rmtree(temp_dir, ignore_errors=True)
-        raise SystemExit(f"git clone failed with exit code {exc.returncode}") from exc
+        raise
     return clone_path.resolve(), temp_dir
 
 
