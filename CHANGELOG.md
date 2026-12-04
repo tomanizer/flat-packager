@@ -49,6 +49,11 @@ All notable changes to this project are documented in this file.
 - A successful `flat-unpack --overwrite` whose previous output cannot be fully
   deleted (for example, it held a read-only directory) now succeeds with a
   warning naming where the old copy was left, instead of exiting with an error.
+- Ctrl-C during a `flat-pack` clone no longer leaves the partial clone in a
+  `repo-flat-clone-*` temporary directory.
+- A Markdown export with `--tracked-only --subdir` no longer lists
+  default-excluded paths from outside the subdirectory under "Skipped by
+  default excludes".
 - `flat-inspect` text output and the error messages of `flat-unpack`,
   `flat-verify` and `flat-inspect` escape control characters from the archive
   (paths, symlink targets, header fields), so a hostile archive cannot send

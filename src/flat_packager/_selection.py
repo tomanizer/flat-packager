@@ -99,6 +99,7 @@ def tracked_paths(
     *,
     exclude_patterns: list[str],
     output_path: Path,
+    subdir: str | None,
     default_excludes: Sequence[str],
     skipped: set[str] | None,
 ) -> Iterator[Selected]:
@@ -113,6 +114,10 @@ def tracked_paths(
     output_id = file_identity(output_path)
     root_str = os.fspath(root)
     for rel in listing:
+        # Leave out paths outside the subdir first, so the default excludes
+        # do not record them as skipped.
+        if subdir is not None and not is_under(rel, subdir):
+            continue
         if is_excluded(rel, exclude_patterns):
             continue
         if record_skipped(rel, default_excludes, skipped):
@@ -516,11 +521,6 @@ def select_paths(
             "(use --no-default-excludes)"
         )
 
-    def selected(rel: str) -> bool:
-        if subdir is not None and not is_under(rel, subdir):
-            return False
-        return not include_patterns or matches_any(rel, include_patterns)
-
     if tracked_only:
         files = sorted(
             (
@@ -529,10 +529,11 @@ def select_paths(
                     root,
                     exclude_patterns=exclude_patterns,
                     output_path=output_path,
+                    subdir=subdir,
                     default_excludes=default_excludes,
                     skipped=skipped,
                 )
-                if selected(entry[0])
+                if not include_patterns or matches_any(entry[0], include_patterns)
             ),
             key=itemgetter(0),
         )

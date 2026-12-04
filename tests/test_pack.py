@@ -325,6 +325,19 @@ class SourceTests(unittest.TestCase):
                     _prepare_source(source)
                 run.assert_not_called()
 
+    def test_interrupted_clone_removes_temp_dir(self) -> None:
+        clone_paths = []
+
+        def interrupted_clone(command, **_kwargs):
+            clone_paths.append(Path(command[-1]))
+            raise KeyboardInterrupt
+
+        with patch("flat_packager.pack.subprocess.run", side_effect=interrupted_clone):
+            with self.assertRaises(KeyboardInterrupt):
+                _prepare_source("gh:owner/widgets")
+        self.assertEqual(len(clone_paths), 1)
+        self.assertFalse(clone_paths[0].parent.exists())
+
     def test_existing_local_path_wins(self) -> None:
         (self.work_dir / "owner" / "repo").mkdir(parents=True)
         with patch("flat_packager.pack.subprocess.run") as run:
