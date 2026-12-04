@@ -15,13 +15,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from flat_packager._selection import is_excluded, safe_relative_path
 from flat_packager.archive import read_json_lines
 from flat_packager.pack import (
     _prepare_source,
     build_archive,
-    is_excluded,
     repo_name_from_source,
-    safe_relative_path,
 )
 from flat_packager.unpack import restore_archive
 

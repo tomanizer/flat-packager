@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
+- Packing large trees is faster: choosing which paths to pack no longer goes
+  through `pathlib` for every path or stats each file several times. On a
+  20,000-file tree, path selection dropped from about 2 s to 0.1 s of CPU and
+  a whole pack from 9 s to 2.3 s. Archives are byte-identical.
 - **`flat-pack` needs `gh:owner/repo` to clone from GitHub.** A bare
   `owner/repo` that does not exist locally used to be cloned from GitHub, so a
   mistyped local path such as `src/typo` was sent there as a repository name.

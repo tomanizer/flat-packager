@@ -12,26 +12,17 @@ import codecs
 import hashlib
 import os
 import re
-import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import TextIO
 
+from ._output import open_output
+from ._read import checked_blocks, open_source_file, read_exactly, validate_regular_file
+from ._selection import checked_rel, git_rev_parse, normalise_selection, select_paths
 from ._terminal import human_size
 from .archive import MARKDOWN_MARKER
-from .pack import (
-    DEFAULT_MAX_INLINE_TEXT_BYTES,
-    checked_blocks,
-    no_match_message,
-    normalise_selection,
-    open_output,
-    open_source_file,
-    read_exactly,
-    safe_relative_path,
-    select_paths,
-    validate_regular_file,
-)
+from .pack import DEFAULT_MAX_INLINE_TEXT_BYTES
 from .secret_files import check_secret
 from .text_encoding import bytes_look_like_utf8_text
 
@@ -146,7 +137,7 @@ def code_span(text: str) -> str:
 class Entry:
     rel: str
     kind: str  # "dir", "file" or "symlink"
-    path: Path
+    path: str | Path
     target: str = ""
 
 
@@ -184,16 +175,7 @@ def render_tree(root_name: str, entries: list[Entry]) -> list[str]:
 
 
 def git_commit(root: Path) -> str | None:
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--verify", "-q", "HEAD"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
-    except FileNotFoundError:
-        return None
-    commit = result.stdout.decode("ascii", errors="replace").strip()
-    return commit if result.returncode == 0 and commit else None
+    return git_rev_parse(root, "--verify", "-q", "HEAD")
 
 
 def looks_like_text_prefix(block: bytes) -> bool:
@@ -293,20 +275,17 @@ def build_markdown(
         default_excludes=DEFAULT_MARKDOWN_EXCLUDES if default_excludes else (),
         skipped=skipped,
     )
-    # Collect everything (including --fail-on-secrets and no-match errors)
+    # Collect everything (including --fail-on-secrets errors)
     # before opening, so a refused export leaves an existing file untouched.
-    for path in paths:
-        rel = safe_relative_path(root, path)
-        if path.is_symlink():
+    for rel, path, kind in paths:
+        rel = checked_rel(rel, path)
+        if kind == "symlink":
             entries.append(Entry(rel, "symlink", path, os.readlink(path)))
-        elif path.is_dir():
+        elif kind == "dir":
             entries.append(Entry(rel, "dir", path))
         else:
             check_secret(rel, fail_on_secrets)
             entries.append(Entry(rel, "file", path))
-
-    if include_patterns and not entries:
-        raise ValueError(no_match_message(include_patterns, subdir, tracked=False))
 
     # Written to a staging file that replaces the output only once complete,
     # so a failed or interrupted export leaves an existing file untouched.

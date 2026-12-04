@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from fnmatch import fnmatchcase
-from pathlib import PurePosixPath
+import re
+from fnmatch import translate
 
 from ._terminal import warn
 
@@ -33,12 +33,15 @@ SECRET_NAME_PATTERNS = (
 SAFE_SUFFIXES = (".example", ".sample", ".template", ".dist", ".pub")
 
 
+# fnmatchcase(name, p) is re.match(translate(p), name): one regex for all of them.
+_SECRET_NAME_RE = re.compile("|".join(translate(pattern) for pattern in SECRET_NAME_PATTERNS))
+
+
 def looks_like_secret(rel_path: str) -> bool:
-    name = PurePosixPath(rel_path).name
-    lowered = name.lower()
+    lowered = rel_path.rpartition("/")[2].lower()
     if lowered.endswith(SAFE_SUFFIXES):
         return False
-    return any(fnmatchcase(lowered, pattern) for pattern in SECRET_NAME_PATTERNS)
+    return _SECRET_NAME_RE.match(lowered) is not None
 
 
 def check_secret(rel_path: str, fail_on_secrets: bool) -> None:
