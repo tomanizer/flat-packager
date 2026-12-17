@@ -1,0 +1,40 @@
+name: Feature request
+description: Describe a workflow and how to check the improvement.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: Use synthetic examples and omit sensitive repository content.
+  - type: textarea
+    id: need
+    attributes:
+      label: User need
+      description: What are you trying to do and where does the current workflow fall short?
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Proposed behaviour
+      description: Give a small example and describe what should stay unchanged.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: List observable outcomes that would solve the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification
+      description: How would you check the result on a sample project?
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies and risks
+      description: Link related issues and flag privacy, compatibility or performance concerns.

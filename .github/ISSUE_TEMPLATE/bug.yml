@@ -1,0 +1,42 @@
+name: Bug report
+description: Report a reproducible failure with a minimal example.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report is public. Use synthetic files, remove private paths and credentials,
+        and report sensitive vulnerabilities privately.
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Include Flat Packager version, Python version and operating system.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include the smallest file tree and CLI command or API call that fails.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: Include the observed output, exit status and any impact on existing files.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Expected behaviour and acceptance criteria
+      description: What should happen when you repeat these steps after the fix?
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Additional verification
+      description: Note any relevant regression cases, dependencies or related issues.
