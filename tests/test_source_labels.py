@@ -37,6 +37,9 @@ class SourceLabelTests(unittest.TestCase):
             if command[:2] != ["git", "clone"]:
                 return subprocess.CompletedProcess(command, 1, stdout=b"")
             self.assertEqual(command[-2], source)
+            if MARKER in source:
+                self.assertEqual(kwargs.get("stdout"), subprocess.DEVNULL)
+                self.assertEqual(kwargs.get("stderr"), subprocess.DEVNULL)
             checkout = Path(command[-1])
             checkout.mkdir()
             (checkout / "hello.txt").write_text("hello")
@@ -49,7 +52,15 @@ class SourceLabelTests(unittest.TestCase):
             f"{scp_url}?signature={MARKER}": scp_url,
             f"host:org/widgets.git?sig={MARKER}.git": "host:org/widgets.git",
             f"{MARKER}@example.invalid:widgets.git": "example.invalid:widgets.git",
+            rf"WIN\{MARKER}@host.invalid:org/widgets.git": "host.invalid:org/widgets.git",
+            "git@[::1]:widgets.git": "git@[::1]:widgets.git",
+            f"{MARKER}@[::1]:widgets.git": "[::1]:widgets.git",
+            f"x:org/widgets.git?signature={MARKER}.git": "x:org/widgets.git",
+            f"X:/org/widgets.git?signature={MARKER}.git": "X:/org/widgets.git",
         }
+        if os.name != "nt":
+            cases[f"D:widgets.git#{MARKER}.git"] = "D:widgets.git"
+            cases[f"d:/widgets.git#{MARKER}.git"] = "d:/widgets.git"
         for source, expected in cases.items():
             for fmt in ("jsonl", "markdown"):
                 with self.subTest(source=source, fmt=fmt):
@@ -96,6 +107,9 @@ class SourceLabelTests(unittest.TestCase):
             f"gh:bad?sig={MARKER}",
             f"git://{MARKER}@example.invalid/repo",
             f"host:org/widgets.git?access_token={MARKER}",
+            rf"WIN\{MARKER}@host.invalid:org/widgets",
+            f"x:org/widgets?signature={MARKER}",
+            f"X:/org/widgets?signature={MARKER}",
         ):
             with (
                 self.subTest(source=source),
@@ -140,7 +154,12 @@ class SourceLabelTests(unittest.TestCase):
             Path("local#draft").mkdir()
             Path("git@alias#draft").symlink_to("local#draft")
             names.extend(
-                ["gh:owner/repo?draft", "/" + str(Path.cwd() / "local#draft"), "git@alias#draft"]
+                [
+                    "gh:owner/repo?draft",
+                    "/" + str(Path.cwd() / "local#draft"),
+                    "git@alias#draft",
+                    "D:widgets#draft",
+                ]
             )
         for name in names:
             with self.subTest(name=name):
@@ -164,6 +183,7 @@ class SourceLabelTests(unittest.TestCase):
             f"https://example.invalid/org/widgets.git#{MARKER}": LABEL,
             f"https://{MARKER}@[bad/org/widgets.git": "remote",
             f"https://?sig={MARKER}": "remote",
+            f"git@[::1]#{MARKER}": "git@[::1]",
             f"{MARKER}@example.invalid:org/widgets.git": "example.invalid:org/widgets.git",
             f"host:org/widgets.git?access_token={MARKER}": "host:org/widgets.git",
             f"host:org/widgets.git#{MARKER}": "host:org/widgets.git",
@@ -172,7 +192,11 @@ class SourceLabelTests(unittest.TestCase):
             "/home/user@work/widgets?#": "/home/user@work/widgets?#",
             "///tmp/local?draft": "///tmp/local?draft",
             "C:/local#draft": "C:/local#draft",
-            "D:widgets#draft": "D:widgets#draft",
+            r"D:\widgets#draft": r"D:\widgets#draft",
+            "D:widgets#draft": "D:widgets#draft" if os.name == "nt" else "D:widgets",
+            rf"WIN\{MARKER}@host.invalid:org/widgets.git": "host.invalid:org/widgets.git",
+            f"x:org/widgets.git?signature={MARKER}": "x:org/widgets.git",
+            f"X:/org/widgets.git?signature={MARKER}": "X:/org/widgets.git",
             r"C:\src\user@work\widgets": r"C:\src\user@work\widgets",
         }
         for source, expected in cases.items():

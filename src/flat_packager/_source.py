@@ -2,18 +2,31 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
 
-class LocalSource(str):
-    """The original CLI spelling of a path already identified as local."""
+class SourceLabel(str):
+    """A CLI label already selected using the known local or remote origin."""
+
+
+def scp_parts(source: str) -> tuple[str, str] | None:
+    """Split [user@]host:path, allowing a domain username and bracketed IPv6."""
+    authority, colon, path = source.partition(":")
+    if not colon or not authority or "/" in authority:
+        return None
+    if authority.rpartition("@")[2].startswith("["):
+        bracketed, end, suffix = source.partition("]:")
+        if end:
+            return bracketed + "]", suffix
+    return authority, path
 
 
 def display_source(source: str, root: Path | None = None) -> str:
     """Keep the repository identity, never URL userinfo, query or fragment."""
     # Resolving a local path loses symlink names and can collapse leading //.
-    if isinstance(source, LocalSource):
+    if isinstance(source, SourceLabel):
         return source
     if root is not None and "://" not in source and Path(source).absolute() == root.absolute():
         return source
@@ -30,12 +43,15 @@ def display_source(source: str, root: Path | None = None) -> str:
             return url._replace(netloc=host).geturl()
         if url.scheme:
             return "remote"
-    if base.startswith("git@"):
-        return base
-    # Git accepts [user@]host:path. A single drive letter is a local path.
-    authority, colon, path = base.partition(":")
-    if colon and authority and "/" not in authority and "\\" not in authority:
-        if len(authority) == 1 and authority.isalpha():
+    parts = scp_parts(base)
+    if parts is None:
+        return base if base.startswith("git@") else source
+    authority, path = parts
+    # A one-letter host is valid on POSIX. Preserve drive paths on Windows
+    # and drive-absolute labels supplied directly to a writer. A question
+    # mark cannot be part of a Windows filename.
+    if len(authority) == 1 and authority.isascii() and authority.isalpha() and "?" not in source:
+        if os.name == "nt" or (root is not None and path.startswith(("/", "\\"))):
             return source
-        return f"{authority.rpartition('@')[2]}:{path}"
-    return source
+    user, _, host = authority.rpartition("@")
+    return f"{authority if user == 'git' else host}:{path}"

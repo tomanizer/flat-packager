@@ -23,7 +23,7 @@ from ._deprecation import warn_positional
 from ._output import open_output
 from ._read import checked_blocks, open_source_file, read_exactly, validate_regular_file
 from ._selection import DIR, SYMLINK, checked_rel, normalise_selection, select_paths
-from ._source import LocalSource, display_source
+from ._source import SourceLabel, display_source, scp_parts
 from ._terminal import run_main
 from .archive import (
     ARCHIVE_KIND,
@@ -226,9 +226,8 @@ def repo_name_from_source(source: str) -> str:
     """Derive a directory name for a remote clone from its URL or owner/repo."""
     if "://" in source:
         repo_path = urlsplit(source).path
-    elif ":" in source and "/" not in source.split(":", 1)[0]:
-        # An scp-like label can omit the SSH username: host:repo.git.
-        repo_path = source.split(":", 1)[1]
+    elif (parts := scp_parts(source)) is not None:
+        repo_path = parts[1]
     else:
         repo_path = source
     segments = [segment for segment in repo_path.split("/") if segment]
@@ -618,7 +617,9 @@ def main() -> int:
         options: dict[str, Any] = {
             "root": root,
             "output_path": output_path,
-            "source_label": LocalSource(args.source) if temp_dir is None else args.source,
+            "source_label": SourceLabel(
+                args.source if temp_dir is None else display_source(args.source)
+            ),
             "tracked_only": args.tracked_only,
             "include_git": args.include_git,
             "exclude_patterns": args.exclude,
