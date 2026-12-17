@@ -22,6 +22,11 @@ from flat_packager.pack import main as pack
 MARKER = "SYNTHETIC44"
 URL = f"https://user:{MARKER}@example.invalid/org/widgets.git?signature={MARKER}#{MARKER}"
 LABEL = "https://example.invalid/org/widgets.git"
+AMBIGUOUS_URLS = {
+    f"{scheme}://{user}host.invalid/widgets.git": "remote"
+    for scheme in ("ssh", "git+ssh", "ssh+git")
+    for user in (f"{MARKER}#EXT#@", f"{MARKER}?EXT@", f"{MARKER}%40")
+}
 
 
 class SourceLabelTests(unittest.TestCase):
@@ -48,6 +53,7 @@ class SourceLabelTests(unittest.TestCase):
         scp_url = "git@example.invalid:org/widgets.git"
         cases = {
             URL: LABEL,
+            **AMBIGUOUS_URLS,
             f"https://{MARKER}@example.invalid/org/widgets.git": LABEL,
             f"{scp_url}?signature={MARKER}": scp_url,
             f"{scp_url}?sig={MARKER}@host:query": scp_url,
@@ -80,12 +86,14 @@ class SourceLabelTests(unittest.TestCase):
                     data = self.output.read_text(encoding="utf-8")
                     self.assertNotIn(MARKER, data)
                     self.assertIn("hello.txt", data)
+                    root_name = "remote" if expected == "remote" else "widgets"
                     if fmt == "markdown":
+                        self.assertIn(f"# {root_name}\n", data)
                         self.assertIn(f"- Source: `{expected}`", data)
                         continue
                     header = json.loads(data.splitlines()[0])
                     self.assertEqual(header["source"], expected)
-                    self.assertEqual(header["root_name"], "widgets")
+                    self.assertEqual(header["root_name"], root_name)
                     for flags in ([], ["--json"]):
                         args = ["flat-inspect", str(self.output), *flags]
                         with patch("sys.argv", args), redirect_stdout(io.StringIO()) as output:
@@ -199,6 +207,7 @@ class SourceLabelTests(unittest.TestCase):
     def test_writers_sanitise_remote_labels_and_preserve_local_paths(self) -> None:
         cases = {
             URL: LABEL,
+            **AMBIGUOUS_URLS,
             f"file:///tmp/widgets.git?signature={MARKER}#{MARKER}": "file:///tmp/widgets.git",
             f"ssh://{MARKER}@[::1]:22/org/widgets.git": "ssh://[::1]:22/org/widgets.git",
             f"https://example.invalid/org/widgets.git?unknown={MARKER}": LABEL,
@@ -209,6 +218,20 @@ class SourceLabelTests(unittest.TestCase):
             f"https://example.invalid/org/widgets.git#{MARKER}": LABEL,
             f"https://{MARKER}@[bad/org/widgets.git": "remote",
             f"https://?sig={MARKER}": "remote",
+            "https://user:p%40ss@host.invalid/widgets.git": "https://host.invalid/widgets.git",
+            f"ssh://host.invalid?signature={MARKER}": "ssh://host.invalid",
+            f"https://{MARKER}#EXT#@example.invalid/org/widgets.git": "remote",
+            f"git://{MARKER}?EXT@example.invalid/org/widgets.git": "remote",
+            f"//{MARKER}%40host.invalid/widgets.git": "remote",
+            f"ssh://{MARKER}#EXT#%40host.invalid/widgets.git": "remote",
+            f"ssh://{MARKER}%2Fhost.invalid/widgets.git": "remote",
+            f"ssh://{MARKER}%2fuser@host.invalid/widgets.git": "remote",
+            f"ssh://{MARKER}\thost.invalid/widgets.git": "remote",
+            rf"ssh://{MARKER}\host.invalid/widgets.git": "remote",
+            f"ssh://host.invalid:{MARKER}/widgets.git": "remote",
+            f"ssh://[::1]{MARKER}/widgets.git": "remote",
+            f"ssh://{MARKER} host/widgets.git": "remote",
+            f"ssh://{MARKER}:/widgets.git": "remote",
             f"git@[::1]#{MARKER}": "git@[::1]",
             f"git@host?key={MARKER}:value": "remote",
             f"git@host?key=user@other:{MARKER}": "remote",

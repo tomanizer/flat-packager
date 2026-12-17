@@ -131,8 +131,10 @@ Archives and Markdown exports omit the username, password, query and
 fragment from the source URL. For example,
 `https://user@example.org/org/repo.git?ref=main` appears as
 `https://example.org/org/repo.git`, including in `flat-inspect`. The scheme,
-host, port and repository path remain visible. Local paths and
-`gh:owner/repo` labels also remain visible.
+host, port and repository path normally remain visible. If the URL is
+ambiguous, for example when an SSH username contains a literal `#`, the
+source label and clone directory name are both `remote`. Local paths and
+`gh:owner/repo` labels remain visible.
 
 Git receives the original URL. When it contains credentials, a query or a
 fragment, `flat-pack` hides Git's clone output and reports the exit code on

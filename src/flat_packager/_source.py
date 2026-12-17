@@ -23,6 +23,36 @@ def scp_parts(source: str) -> tuple[str, str] | None:
     return authority, path
 
 
+def _url_label(source: str) -> str | None:
+    # Git can treat ? and # as SSH username characters and decode %40 as @.
+    # Check the full authority before urlsplit interprets those delimiters.
+    authority = source.partition("//")[2].partition("/")[0]
+    user, _, host = authority.rpartition("@")
+    if "?" in user or "#" in user or "%2f" in user.lower():
+        return "remote"
+    if "%" in host or "\\" in host or not host.isprintable():
+        return "remote"
+    try:
+        url = urlsplit(source)
+        port = url.port
+    except ValueError:
+        return "remote"
+    if not url.scheme and not url.netloc:
+        return None  # e.g. a local path starting with three slashes
+    if url.scheme == "file" and not url.netloc:
+        return url._replace(query="", fragment="").geturl()
+    if not url.hostname or any(char.isspace() for char in url.hostname):
+        return "remote"
+    # Accept only the parsed hostname and optional port, including bracketed IPv6.
+    netloc = url.netloc.rpartition("@")[2]
+    expected = f"[{url.hostname}]" if netloc.startswith("[") else url.hostname
+    if port is not None:
+        expected += f":{port}"
+    if netloc.lower() != expected.lower():
+        return "remote"
+    return url._replace(netloc=netloc, query="", fragment="").geturl()
+
+
 def display_source(source: str, root: Path | None = None) -> str:
     """Keep the repository identity, never URL userinfo, query or fragment."""
     # Resolving a local path loses symlink names and can collapse leading //.
@@ -33,16 +63,9 @@ def display_source(source: str, root: Path | None = None) -> str:
     # Strip whole queries: even an unfamiliar parameter can carry a token.
     base = source.partition("?")[0].partition("#")[0]
     if "://" in base or base.startswith("//"):
-        try:
-            url = urlsplit(base)
-        except ValueError:
-            # Invalid authorities (e.g. unmatched IPv6 brackets) may contain secrets.
-            return "remote"
-        if url.netloc or url.scheme == "file":
-            host = url.netloc.rpartition("@")[2]  # retain brackets and port
-            return url._replace(netloc=host).geturl()
-        if url.scheme:
-            return "remote"
+        label = _url_label(source)
+        if label is not None:
+            return label
     # Unlike URL userinfo, an SSH username can contain literal ? or #.
     # Find the scp host separator first, then trim only the path suffix.
     parts = scp_parts(source)
