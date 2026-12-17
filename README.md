@@ -418,6 +418,8 @@ python3 -m build
 
 ## Release
 
+See the [project roadmap](docs/ROADMAP.md) for priorities and ways to contribute.
+
 See [CHANGELOG.md](CHANGELOG.md) and [docs/RELEASING.md](docs/RELEASING.md).
 
 ```bash
