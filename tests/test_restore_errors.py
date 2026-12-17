@@ -100,6 +100,10 @@ def insert_after_header(record: dict[str, Any]) -> Callable[[Records], None]:
 
 
 MUTATIONS: dict[str, tuple[Callable[[Records], Any], str]] = {
+    "backslash in path": (
+        lambda r: by_path(r, "a.txt").update(path=r"bad\name.txt"),
+        "unsupported backslash",
+    ),
     "missing end": (lambda r: r.pop(), "missing end record"),
     "data after end": (
         lambda r: r.append({"type": "dir", "path": "late"}),

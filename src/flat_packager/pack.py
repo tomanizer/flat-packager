@@ -27,6 +27,7 @@ from .archive import (
     ARCHIVE_KIND,
     ARCHIVE_VERSION,
     DEFAULT_CHUNK_SIZE,
+    archive_path_parts,
     emit_json_line,
     encode_json_line_with_content,
 )
@@ -488,9 +489,10 @@ def build_archive(
     reported on stderr, or rejected with ``fail_on_secrets``.
     ``include_patterns`` keeps only matching paths (``exclude_patterns`` still
     applies), and ``subdir`` restricts packing to one directory while keeping
-    root-relative archive paths. The archive is written to a staging file and
-    renamed into place when complete, so if packing fails an existing file at
-    ``output_path`` is left untouched.
+    root-relative archive paths. An existing regular file is replaced by
+    rename after packing succeeds. If staging beside it fails, the archive
+    is staged in the system temporary directory instead. Interrupting the
+    final copy in that case can leave a partial archive.
 
     Leaving ``text_encoding`` (``"base64"``) or ``respect_gitignore`` (``False``)
     unset is deprecated: their defaults change to ``"auto"`` and ``True`` in 1.0.
@@ -534,16 +536,14 @@ def build_archive(
         staging_dirs=staging_dirs,
     )
 
-    # Written to a staging file that replaces the output only once complete,
-    # so a failed or interrupted pack leaves an existing archive untouched.
     with open_output(output_path, compression, staging_dirs) as handle:
-        # Large files' chunk records are spooled into the staging directory:
-        # on the output's file system, and removed with it.
+        # Keep large files' chunk records with the staged archive for cleanup.
         spool_dir = staging_dirs[0] if staging_dirs else None
         emit_json_line(handle, header)
 
         for rel, path, kind in paths:
             rel = checked_rel(rel, path)
+            archive_path_parts(rel)
             if kind == SYMLINK:
                 emit_json_line(handle, symlink_record(path, rel))
                 symlink_count += 1

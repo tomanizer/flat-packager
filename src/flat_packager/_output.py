@@ -52,9 +52,9 @@ def atomic_output(output_path: Path, staging_dirs: list[Path] | None = None) -> 
     interrupted pack leaves any previous file untouched. A symlinked output is
     followed, so the link itself is kept. An existing file keeps its mode.
 
-    Anything else, such as ``/dev/null`` or a FIFO, and an output whose
-    directory is not writable, is written in place as before. Then, on failure,
-    a partly written regular file is removed.
+    If a writable file has a read-only parent, stage elsewhere and copy
+    into the file only after packing succeeds. This final copy is not atomic.
+    Devices and FIFOs are written directly.
 
     The staging directory is appended to ``staging_dirs``, if given, so a path
     walk that is still running can leave it out.
@@ -69,6 +69,7 @@ def atomic_output(output_path: Path, staging_dirs: list[Path] | None = None) -> 
         # Renaming would replace a read-only file that opening refuses to touch.
         raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(target))
 
+    copy_in_place = False
     temp_dir: Path | None = None
     if existing is None or regular:
         try:
@@ -76,7 +77,11 @@ def atomic_output(output_path: Path, staging_dirs: list[Path] | None = None) -> 
                 tempfile.mkdtemp(prefix=f".{target.name}.flat-pack-", dir=target.parent)
             )
         except OSError:
-            pass  # e.g. a read-only directory holding a writable file: write in place
+            if regular:
+                # An invalid entry can be discovered late in the walk.
+                # Do not truncate the previous output before validating it.
+                temp_dir = Path(tempfile.mkdtemp(prefix="flat-pack-"))
+                copy_in_place = True
 
     if temp_dir is None:
         try:
@@ -92,6 +97,16 @@ def atomic_output(output_path: Path, staging_dirs: list[Path] | None = None) -> 
     temp_path = temp_dir / target.name
     try:
         yield temp_path
+        if copy_in_place and existing is not None:
+            # Check the open descriptor before truncating in case the target
+            # was replaced while packing. Never create a replacement here.
+            flags = os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            with temp_path.open("rb") as src, os.fdopen(os.open(target, flags), "wb") as dest:
+                if not os.path.samestat(existing, os.fstat(dest.fileno())):
+                    raise OSError(f"output changed while packing: {target}")
+                dest.truncate()
+                shutil.copyfileobj(src, dest)
+            return
         if existing is not None:
             os.chmod(temp_path, stat.S_IMODE(existing.st_mode))
         os.replace(temp_path, target)
