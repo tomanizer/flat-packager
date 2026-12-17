@@ -47,6 +47,7 @@ class SourceLabelTests(unittest.TestCase):
             URL: LABEL,
             f"https://{MARKER}@example.invalid/org/widgets.git": LABEL,
             f"{scp_url}?signature={MARKER}": scp_url,
+            f"host:org/widgets.git?sig={MARKER}.git": "host:org/widgets.git",
             f"{MARKER}@example.invalid:widgets.git": "example.invalid:widgets.git",
         }
         for source, expected in cases.items():
@@ -91,9 +92,18 @@ class SourceLabelTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_source_errors_do_not_echo_private_labels(self) -> None:
-        for source in (f"gh:bad?sig={MARKER}", f"git://{MARKER}@example.invalid/repo"):
-            with self.subTest(source=source), self.assertRaises(SystemExit) as failure:
+        for source in (
+            f"gh:bad?sig={MARKER}",
+            f"git://{MARKER}@example.invalid/repo",
+            f"host:org/widgets.git?access_token={MARKER}",
+        ):
+            with (
+                self.subTest(source=source),
+                patch("subprocess.run") as run,
+                self.assertRaises(SystemExit) as failure,
+            ):
                 _prepare_source(source)
+            run.assert_not_called()
             self.assertNotIn(MARKER, str(failure.exception))
 
         error = PermissionError(errno.EACCES, "permission denied", URL)
@@ -127,10 +137,14 @@ class SourceLabelTests(unittest.TestCase):
         os.chdir(self.root)
         names = ["git@local#project"]
         if os.name != "nt":
-            names.append("gh:owner/repo?draft")
+            Path("local#draft").mkdir()
+            Path("git@alias#draft").symlink_to("local#draft")
+            names.extend(
+                ["gh:owner/repo?draft", "/" + str(Path.cwd() / "local#draft"), "git@alias#draft"]
+            )
         for name in names:
             with self.subTest(name=name):
-                Path(name).mkdir(parents=True)
+                Path(name).mkdir(parents=True, exist_ok=True)
                 with (
                     patch("sys.argv", ["flat-pack", name, str(self.output), "--no-gitignore"]),
                     redirect_stdout(io.StringIO()),
@@ -138,6 +152,8 @@ class SourceLabelTests(unittest.TestCase):
                     self.assertEqual(pack(), 0)
                 header = json.loads(self.output.read_text(encoding="utf-8").splitlines()[0])
                 self.assertEqual(header["source"], name)
+                build_markdown(Path(name), self.output, name, False, False, [], None)
+                self.assertIn(f"- Source: `{name}`", self.output.read_text(encoding="utf-8"))
 
     def test_writers_sanitise_remote_labels_and_preserve_local_paths(self) -> None:
         cases = {
@@ -149,10 +165,14 @@ class SourceLabelTests(unittest.TestCase):
             f"https://{MARKER}@[bad/org/widgets.git": "remote",
             f"https://?sig={MARKER}": "remote",
             f"{MARKER}@example.invalid:org/widgets.git": "example.invalid:org/widgets.git",
+            f"host:org/widgets.git?access_token={MARKER}": "host:org/widgets.git",
+            f"host:org/widgets.git#{MARKER}": "host:org/widgets.git",
             "gh:owner/repo": "gh:owner/repo",
             "owner/repo": "owner/repo",
             "/home/user@work/widgets?#": "/home/user@work/widgets?#",
             "///tmp/local?draft": "///tmp/local?draft",
+            "C:/local#draft": "C:/local#draft",
+            "D:widgets#draft": "D:widgets#draft",
             r"C:\src\user@work\widgets": r"C:\src\user@work\widgets",
         }
         for source, expected in cases.items():

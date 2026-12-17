@@ -23,6 +23,7 @@ from ._deprecation import warn_positional
 from ._output import open_output
 from ._read import checked_blocks, open_source_file, read_exactly, validate_regular_file
 from ._selection import DIR, SYMLINK, checked_rel, normalise_selection, select_paths
+from ._source import LocalSource, display_source
 from ._terminal import run_main
 from .archive import (
     ARCHIVE_KIND,
@@ -196,33 +197,6 @@ def parse_args() -> argparse.Namespace:
 GITHUB_PREFIX = "gh:"
 
 
-def _source_label(source: str, root: Path | None = None) -> str:
-    """Keep the repository identity, never URL userinfo, query or fragment."""
-    # Strip whole queries: even an unfamiliar parameter can carry a token.
-    base = source.partition("?")[0].partition("#")[0]
-    if "://" in base or base.startswith("//"):
-        try:
-            url = urlsplit(base)
-        except ValueError:
-            # Invalid authorities (e.g. unmatched IPv6 brackets) may contain secrets.
-            return "remote"
-        if url.netloc or url.scheme == "file":
-            host = url.netloc.rpartition("@")[2]  # retain brackets and port
-            return url._replace(netloc=host).geturl()
-        if url.scheme:
-            return "remote"
-    # Local directories can also start with gh: or look like scp remotes.
-    if root is not None and Path(source).absolute() == root.absolute():
-        return source
-    if base.startswith((GITHUB_PREFIX, "git@")):
-        return base
-    # Other scp-like remotes can specify a private SSH username.
-    authority, colon, _ = base.partition(":")
-    if colon and "@" in authority and "/" not in authority and "\\" not in authority:
-        return base.partition("@")[2]
-    return source
-
-
 def github_shorthand(source: str) -> tuple[str, str] | None:
     """``(owner, repo)`` for ``owner/repo``-shaped text, otherwise None."""
     parts = source.split("/")
@@ -240,7 +214,7 @@ def clone_url(source: str) -> str | None:
     if source.startswith(GITHUB_PREFIX):
         shorthand = github_shorthand(source.removeprefix(GITHUB_PREFIX))
         if shorthand is None:
-            raise SystemExit(f"expected gh:owner/repo, got: {_source_label(source)}")
+            raise SystemExit(f"expected gh:owner/repo, got: {display_source(source)}")
         owner, repo = shorthand
         return f"https://github.com/{owner}/{repo.removesuffix('.git')}.git"
     if source.startswith(("http://", "https://", "ssh://", "git@")) or source.endswith(".git"):
@@ -271,7 +245,7 @@ def _prepare_source(
     shallow: bool = True,
 ) -> tuple[Path, str | None]:
     path = Path(source).expanduser()
-    label = _source_label(source)
+    label = display_source(source)
     try:
         local = path.exists()
     except OSError as exc:
@@ -295,7 +269,7 @@ def _prepare_source(
             )
         raise SystemExit(f"source does not exist and does not look like a git repo: {label}")
 
-    clone_label = _source_label(url)
+    clone_label = display_source(url)
     temp_dir = tempfile.mkdtemp(prefix="repo-flat-clone-")
     clone_path = Path(temp_dir) / repo_name_from_source(clone_label)
     command = ["git", "clone"]
@@ -491,7 +465,7 @@ def archive_header(
         "type": ARCHIVE_KIND,
         "version": format_version,
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "source": _source_label(source_label, root),
+        "source": display_source(source_label, root),
         "root_name": root.name,
         "tracked_only": tracked_only,
         "format": "chunked-jsonl" if format_version == 2 else "inline-jsonl",
@@ -644,7 +618,7 @@ def main() -> int:
         options: dict[str, Any] = {
             "root": root,
             "output_path": output_path,
-            "source_label": args.source,
+            "source_label": LocalSource(args.source) if temp_dir is None else args.source,
             "tracked_only": args.tracked_only,
             "include_git": args.include_git,
             "exclude_patterns": args.exclude,
