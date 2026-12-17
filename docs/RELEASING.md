@@ -27,7 +27,9 @@ Console scripts: `flat-pack`, `flat-unpack`, `flat-inspect`, `flat-verify`.
    - PyPI project: `flat-packager`
 
 7. Publish the GitHub release. The `Publish` workflow builds, checks, and uploads the
-   wheel/sdist to PyPI.
+   wheel/sdist to PyPI after environment approval. Verify the tag and commit
+   before approving the deployment. Manual dispatch also requires a matching
+   release tag. A branch run cannot deploy.
 8. If this release writes something the golden archive fixtures don't cover yet
    (a new encoding, record type or format version), add fixtures made by it in a
    follow-up PR: add its variants to `scripts/make_golden_archives.sh`, run
@@ -47,7 +49,9 @@ Console scripts: `flat-pack`, `flat-unpack`, `flat-inspect`, `flat-verify`.
    - Workflow: `publish.yml`
    - Environment: `pypi`
 3. In GitHub → Repository settings → Environments, create a `pypi` environment (no
-   secrets required for trusted publishing).
+   secrets required for trusted publishing). Allow only tags matching `v*`,
+   require review by the maintainer and disable administrator bypass.
+   Keep self-review available while one person initiates and approves releases.
 
 ## Local install after publish
 

@@ -54,5 +54,8 @@ Link its PR, include test evidence and update the changelog for user-visible
 changes. P0 means an immediate blocker, P1 a priority within the planned work
 and P2 a follow-up or experiment.
 
+See the [agent workflow](AGENT_WORKFLOW.md) for issue ownership and handoff,
+and the [quality checklist](QUALITY.md) for verification.
+
 The [December 2026 audit](audits/2026-12-17-project-audit.md) records the
 evidence behind these priorities.
