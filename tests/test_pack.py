@@ -380,6 +380,41 @@ class WalkRaceTests(PackTestCase):
 
 
 class FilenameTests(PackTestCase):
+    @unittest.skipUnless(os.name == "posix", "literal backslashes in filenames")
+    def test_selected_backslash_name_fails_before_replacing_output(self) -> None:
+        self.init_git_repo()
+        bad = r"bad\name.txt"
+        (self.source / bad).write_bytes(b"bad")
+        (self.source / "a.txt").write_bytes(b"ok")
+        git(self.source, "add", ".")
+
+        for version in (1, 2):
+            for tracked in (False, True):
+                with self.subTest(version=version, tracked=tracked):
+                    options = dict(format_version=version, tracked_only=tracked)
+                    self.archive.write_bytes(b"previous")
+                    with self.assertRaisesRegex(ValueError, "unsupported backslash") as exc:
+                        pack(self.source, self.archive, **options)
+                    self.assertIn(repr(bad), str(exc.exception))
+                    self.assertEqual(self.archive.read_bytes(), b"previous")
+
+                    pack(self.source, self.archive, exclude_patterns=[bad], **options)
+                    self.assertEqual(archive_paths(self.archive), {"a.txt": "file"})
+                    restored = self.work_dir / f"restored-{version}-{tracked}"
+                    restore_archive(self.archive, restored)
+                    self.assertEqual((restored / "a.txt").read_bytes(), b"ok")
+
+    @unittest.skipUnless(os.name == "posix", "literal backslashes in filenames")
+    def test_backslash_in_directory_name_only_fails_if_selected(self) -> None:
+        folder = self.source / r"bad\dir"
+        folder.mkdir()
+        (folder / "child").touch()
+        (self.source / "keep").touch()
+        pack(self.source, self.archive, include_patterns=["keep"])
+        with self.assertRaisesRegex(ValueError, "unsupported backslash"):
+            pack(self.source, self.archive)
+        self.assertEqual(archive_paths(self.archive), {"keep": "file"})
+
     def test_non_utf8_relative_path_is_rejected(self) -> None:
         bad = self.source / "caf\udce9.txt"
         with self.assertRaisesRegex(ValueError, "not valid UTF-8"):
@@ -1220,6 +1255,37 @@ class AtomicOutputTests(PackTestCase):
 
     def assert_no_staging_left(self, directory: Path) -> None:
         self.assertEqual([p.name for p in directory.iterdir() if "flat-pack-" in p.name], [])
+
+    @NEEDS_UNPRIVILEGED_POSIX
+    def test_invalid_name_preserves_writable_output_in_read_only_directory(self) -> None:
+        (self.source / r"bad\name").touch()
+        ro = self.work_dir / "ro"
+        ro.mkdir()
+        output = ro / "out.jsonl"
+        output.write_bytes(b"previous")
+        ro.chmod(0o555)
+        try:
+            with self.assertRaisesRegex(ValueError, "unsupported backslash"):
+                pack(self.source, output)
+            self.assertEqual(output.read_bytes(), b"previous")
+        finally:
+            ro.chmod(0o755)
+
+    def test_fallback_copy_refuses_a_replaced_output(self) -> None:
+        from flat_packager._output import atomic_output
+
+        self.archive.write_bytes(b"previous")
+        stage = self.work_dir / "stage"
+        stage.mkdir()
+        with patch("tempfile.mkdtemp", side_effect=[PermissionError(), str(stage)]):
+            with self.assertRaisesRegex(OSError, "output changed while packing"):
+                with atomic_output(self.archive) as staged:
+                    staged.write_bytes(b"archive")
+                    self.archive.rename(self.work_dir / "old")
+                    self.archive.write_bytes(b"other")
+        self.assertEqual(self.archive.read_bytes(), b"other")
+        self.assertEqual((self.work_dir / "old").read_bytes(), b"previous")
+        self.assertFalse(stage.exists())
 
     def test_failed_pack_keeps_the_previous_archive(self) -> None:
         (self.source / ".env").write_text("TOKEN=x\n")

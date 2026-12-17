@@ -27,6 +27,7 @@ from .archive import (
     ARCHIVE_KIND,
     ARCHIVE_VERSION,
     DEFAULT_CHUNK_SIZE,
+    archive_path_parts,
     emit_json_line,
     encode_json_line_with_content,
 )
@@ -544,6 +545,7 @@ def build_archive(
 
         for rel, path, kind in paths:
             rel = checked_rel(rel, path)
+            archive_path_parts(rel)
             if kind == SYMLINK:
                 emit_json_line(handle, symlink_record(path, rel))
                 symlink_count += 1

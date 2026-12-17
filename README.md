@@ -159,11 +159,14 @@ example in CI, to make this an error.
 
 The archive is written to a temporary file next to the output and renamed into
 place only when it is complete, so if packing fails or is interrupted, an
-existing archive at that path is left unchanged. (Outputs that are not regular
-files, such as `/dev/null`, and outputs in a directory you cannot write to are
-written directly.) A directory that cannot be read stops the pack with an
-error rather than being left out silently; fix its permissions or leave it out
-with `--exclude`.
+existing archive at that path is left unchanged. If the directory cannot
+hold a temporary file, packing to an existing writable file needs space for
+the archive in the system temporary directory. An interruption during the
+final copy can then leave a partial archive. Devices and FIFOs are written
+directly.
+
+A directory that cannot be read stops the pack with an error. Fix its
+permissions or leave it out with `--exclude`.
 
 To include only tracked git files:
 
@@ -210,8 +213,9 @@ included files are recorded with their modes. Packing fails if `--include`
 matches nothing, or if `--subdir` is missing, is not a directory, or is a
 symlink.
 
-Paths must be valid UTF-8. Packing fails with a clear error on other file
-names, so rename or exclude them.
+Paths must be valid UTF-8. Both archive versions also reject names containing
+a literal backslash (`\`), even on POSIX. Rename the affected file or directory
+or leave it out with `--exclude`.
 
 ## Markdown Output for Reading and LLM Context
 

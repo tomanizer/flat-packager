@@ -14,7 +14,7 @@ from typing import Any
 
 from ._deprecation import warn_positional
 from ._terminal import run_main, warn
-from .archive import ARCHIVE_KIND, SUPPORTED_ARCHIVE_VERSIONS, read_json_lines
+from .archive import ARCHIVE_KIND, SUPPORTED_ARCHIVE_VERSIONS, archive_path_parts, read_json_lines
 from .content import decode_base64, validate_inline_file_record
 
 ArchiveRecord = tuple[int, dict[str, Any]]
@@ -106,18 +106,7 @@ def path_exists(path: Path) -> bool:
 
 
 def safe_relative_parts(rel_path: str) -> tuple[str, ...]:
-    if not isinstance(rel_path, str):
-        raise ValueError(f"archive path must be a string: {rel_path!r}")
-    if "\x00" in rel_path:
-        raise ValueError(f"archive path contains NUL byte: {rel_path!r}")
-    if "\\" in rel_path:
-        raise ValueError(f"archive path contains unsupported backslash: {rel_path!r}")
-    if rel_path in ("", ".") or rel_path.startswith("/"):
-        raise ValueError(f"unsafe archive path: {rel_path}")
-
-    parts = tuple(rel_path.split("/"))
-    if any(part in ("", ".", "..") for part in parts):
-        raise ValueError(f"unsafe archive path: {rel_path}")
+    parts = archive_path_parts(rel_path)
     if IS_WINDOWS:
         for part in parts:
             reason = windows_unsafe_reason(part)

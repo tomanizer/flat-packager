@@ -31,6 +31,9 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- `flat-pack` now rejects selected names containing a literal backslash
+  before replacing an existing archive. Both v1 and v2 previously allowed
+  these names on POSIX, producing archives that failed verification.
 - A directory that cannot be read no longer disappears from the archive, with
   everything in it, while the pack reports success. Packing (JSONL and
   Markdown) now stops with an error naming the directory.
@@ -38,8 +41,9 @@ All notable changes to this project are documented in this file.
   output path. Archives and Markdown exports are written to a temporary file
   in a staging directory next to the output and renamed into place when
   complete. An existing output keeps its permissions; a symlinked output is
-  written through. `/dev/null`, FIFOs and outputs in unwritable directories
-  are still written directly.
+  written through. If the directory cannot hold a staging file, packing to
+  an existing file uses the system temporary directory and a final,
+  non-atomic copy. Devices and FIFOs are still written directly.
 - A truncated or corrupt gzip archive is reported as a clean error by
   `flat-unpack`, `flat-verify`, `flat-inspect` and the Python API
   (`ValueError`) instead of an `EOFError` or `zlib.error` traceback.

@@ -17,6 +17,23 @@ DEFAULT_CHUNK_SIZE = 1024 * 1024
 MARKDOWN_MARKER = "<!-- flat-pack markdown export"
 
 
+def archive_path_parts(rel_path: str) -> tuple[str, ...]:
+    """Check the platform-independent path rules for both archive formats."""
+    if not isinstance(rel_path, str):
+        raise ValueError(f"archive path must be a string: {rel_path!r}")
+    if "\x00" in rel_path:
+        raise ValueError(f"archive path contains NUL byte: {rel_path!r}")
+    if "\\" in rel_path:
+        raise ValueError(f"archive path contains unsupported backslash: {rel_path!r}")
+    if rel_path in ("", ".") or rel_path.startswith("/"):
+        raise ValueError(f"unsafe archive path: {rel_path}")
+
+    parts = tuple(rel_path.split("/"))
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"unsafe archive path: {rel_path}")
+    return parts
+
+
 def detect_archive_compression(path: Path) -> str:
     try:
         with path.open("rb") as handle:
