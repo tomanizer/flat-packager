@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Test Python ${{ matrix.python-version }} on ${{ matrix.os }}
@@ -91,6 +94,20 @@ jobs:
       - name: Run release checks
         run: make release-check
 
+      - name: Round-trip a file with the installed wheel
+        run: |
+          smoke="$(mktemp -d)"
+          python -m venv "$smoke/env"
+          "$smoke/env/bin/python" -m pip install --no-index --no-deps dist/*.whl
+          cd "$smoke"
+          mkdir source
+          echo "flat-packager" > source/sample.txt
+          env/bin/flat-pack source snapshot.txt
+          env/bin/flat-verify snapshot.txt
+          env/bin/flat-inspect snapshot.txt --json
+          env/bin/flat-unpack snapshot.txt restored
+          cmp source/sample.txt restored/sample.txt
+
   lint:
     name: Lint and type-check
     runs-on: ubuntu-latest
@@ -105,13 +122,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install linters
-        run: python -m pip install "ruff==0.17.6" "mypy==2.4.1"
+        run: python -m pip install -e ".[lint]"
 
-      - name: Ruff
-        run: ruff check src tests
-
-      - name: Ruff format
-        run: ruff format --check src tests pack_repo.py unpack_repo.py
-
-      - name: Mypy
-        run: mypy
+      - name: Check lint, formatting and types
+        run: make lint
