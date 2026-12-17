@@ -43,7 +43,9 @@ def display_source(source: str, root: Path | None = None) -> str:
             return url._replace(netloc=host).geturl()
         if url.scheme:
             return "remote"
-    parts = scp_parts(base)
+    # Unlike URL userinfo, an SSH username can contain literal ? or #.
+    # Find the scp host separator first, then trim only the path suffix.
+    parts = scp_parts(source)
     if parts is None:
         return base if base.startswith("git@") else source
     authority, path = parts
@@ -54,4 +56,9 @@ def display_source(source: str, root: Path | None = None) -> str:
         if os.name == "nt" or (root is not None and path.startswith(("/", "\\"))):
             return source
     user, _, host = authority.rpartition("@")
+    # A malformed host or a suffix containing another user@host: prefix
+    # can make the boundary ambiguous. Avoid echoing any part of it.
+    if "?" in host or "#" in host or ("@" in user and ("?" in user or "#" in user)):
+        return "remote"
+    path = path.partition("?")[0].partition("#")[0]
     return f"{authority if user == 'git' else host}:{path}"

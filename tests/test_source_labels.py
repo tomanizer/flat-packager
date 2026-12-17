@@ -10,13 +10,13 @@ import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest.mock import patch
 
 from flat_packager import build_archive
 from flat_packager.inspect import main as inspect
 from flat_packager.markdown import build_markdown
-from flat_packager.pack import _prepare_source
+from flat_packager.pack import _prepare_source, repo_name_from_source
 from flat_packager.pack import main as pack
 
 MARKER = "SYNTHETIC44"
@@ -50,6 +50,9 @@ class SourceLabelTests(unittest.TestCase):
             URL: LABEL,
             f"https://{MARKER}@example.invalid/org/widgets.git": LABEL,
             f"{scp_url}?signature={MARKER}": scp_url,
+            f"{scp_url}?sig={MARKER}@host:query": scp_url,
+            f"{MARKER}#EXT#@host.invalid:widgets.git?sig={MARKER}.git": "host.invalid:widgets.git",
+            f"{MARKER}?EXT@host.invalid:widgets.git#{MARKER}.git": "host.invalid:widgets.git",
             f"host:org/widgets.git?sig={MARKER}.git": "host:org/widgets.git",
             f"{MARKER}@example.invalid:widgets.git": "example.invalid:widgets.git",
             rf"WIN\{MARKER}@host.invalid:org/widgets.git": "host.invalid:org/widgets.git",
@@ -90,6 +93,23 @@ class SourceLabelTests(unittest.TestCase):
                         self.assertIn(expected, output.getvalue())
                         self.assertNotIn(MARKER, output.getvalue())
 
+    def test_clone_destination_stays_inside_temporary_directory(self) -> None:
+        windows_root = PureWindowsPath("C:/temporary/clone")
+        for source in (
+            "host:D:other.git",
+            "git@host:D:other.git",
+            "https://example.invalid/org/D:other.git",
+        ):
+            with self.subTest(source=source):
+                name = repo_name_from_source(source)
+                self.assertEqual(windows_root / name, windows_root / "repo")
+                with (
+                    patch("tempfile.mkdtemp", return_value=str(self.root)),
+                    patch("subprocess.run") as run,
+                ):
+                    _prepare_source(source)
+                self.assertEqual(Path(run.call_args.args[0][-1]), self.root / "repo")
+
     def test_sensitive_clone_failure_does_not_forward_git_output(self) -> None:
         failure = subprocess.CalledProcessError(9, ["git", "clone", URL], URL, URL)
         with (
@@ -110,6 +130,8 @@ class SourceLabelTests(unittest.TestCase):
             rf"WIN\{MARKER}@host.invalid:org/widgets",
             f"x:org/widgets?signature={MARKER}",
             f"X:/org/widgets?signature={MARKER}",
+            f"{MARKER}#EXT#@host.invalid:widgets?sig={MARKER}",
+            f"{MARKER}?EXT@host.invalid:widgets#{MARKER}",
         ):
             with (
                 self.subTest(source=source),
@@ -180,10 +202,16 @@ class SourceLabelTests(unittest.TestCase):
             f"file:///tmp/widgets.git?signature={MARKER}#{MARKER}": "file:///tmp/widgets.git",
             f"ssh://{MARKER}@[::1]:22/org/widgets.git": "ssh://[::1]:22/org/widgets.git",
             f"https://example.invalid/org/widgets.git?unknown={MARKER}": LABEL,
+            f"{LABEL}?target={MARKER}@host:port": LABEL,
+            f"host:widgets.git?target={MARKER}@other:port": "host:widgets.git",
+            f"{MARKER}?EXT@host:widgets.git?token={MARKER}": "host:widgets.git",
+            f"{MARKER}#EXT#@host:widgets.git?token={MARKER}": "host:widgets.git",
             f"https://example.invalid/org/widgets.git#{MARKER}": LABEL,
             f"https://{MARKER}@[bad/org/widgets.git": "remote",
             f"https://?sig={MARKER}": "remote",
             f"git@[::1]#{MARKER}": "git@[::1]",
+            f"git@host?key={MARKER}:value": "remote",
+            f"git@host?key=user@other:{MARKER}": "remote",
             f"{MARKER}@example.invalid:org/widgets.git": "example.invalid:org/widgets.git",
             f"host:org/widgets.git?access_token={MARKER}": "host:org/widgets.git",
             f"host:org/widgets.git#{MARKER}": "host:org/widgets.git",

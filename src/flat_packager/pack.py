@@ -15,7 +15,7 @@ import tempfile
 import warnings
 from collections.abc import Iterator
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, TextIO, TypeVar
 from urllib.parse import urlsplit
 
@@ -232,7 +232,14 @@ def repo_name_from_source(source: str) -> str:
         repo_path = source
     segments = [segment for segment in repo_path.split("/") if segment]
     name = (segments[-1] if segments else "").removesuffix(".git")
-    if not name or name in {".", ".."} or "\\" in name or "\0" in name:
+    # A drive-qualified name can replace the temporary directory on Windows.
+    if (
+        not name
+        or name in {".", ".."}
+        or "\\" in name
+        or "\0" in name
+        or PureWindowsPath(name).drive
+    ):
         return "repo"
     return name
 
