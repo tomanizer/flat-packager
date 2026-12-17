@@ -72,8 +72,8 @@ def parse_args() -> argparse.Namespace:
         "--fail-on-secrets",
         action="store_true",
         help=(
-            "Fail instead of warning when a likely secret file "
-            "(.env, *.pem, id_rsa, ...) would be packed."
+            "Fail instead of warning when a selected file has a name associated "
+            "with secrets (.env, *.pem, id_rsa, ...). Checks filenames only."
         ),
     )
     parser.add_argument(

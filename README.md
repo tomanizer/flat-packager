@@ -155,7 +155,25 @@ flat-pack /path/to/repo repo.flat.txt --no-gitignore
 credentials, such as `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `.npmrc`,
 `.pypirc`, `.netrc` or `credentials*.json`. Templates (`.env.example`) and
 public keys (`*.pub`) don't trigger the warning. Use `--fail-on-secrets`, for
-example in CI, to make this an error.
+example in CI, to make this an error. The check uses filenames only.
+
+Earlier JSONL archives and Markdown exports inside the source tree can be
+selected just like other files. An earlier export can carry the contents of
+a file you exclude on the next run, even with `--fail-on-secrets`. Archive
+fixtures you intentionally keep in the tree follow the usual selection rules.
+
+For repeated exports, use an output directory outside the source tree.
+Move earlier exports out of the tree or exclude their paths. For example,
+with `repo` as the source directory, run these commands from its parent
+directory to write both exports to a sibling directory.
+
+```bash
+mkdir -p exports
+flat-pack repo exports/repo.flat.txt --exclude .env --fail-on-secrets
+flat-pack repo exports/repo.md --output-format markdown --exclude .env --fail-on-secrets
+```
+
+Adjust the exclusions for your source tree and review each export before sharing.
 
 The archive is written to a temporary file next to the output and renamed into
 place only when it is complete, so if packing fails or is interrupted, an
