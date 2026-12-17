@@ -47,10 +47,14 @@ test = [
   "hypothesis>=6.100",
   "coverage[toml]>=7.4",
 ]
+lint = [
+  "ruff==0.17.6",
+  "mypy==2.4.1",
+]
 dev = [
   "build>=1.2",
   "twine>=5.0",
-  "flat-packager[test]",
+  "flat-packager[test,lint]",
 ]
 
 [tool.setuptools.packages.find]
@@ -61,6 +65,6 @@ branch = true
 source = ["flat_packager"]
 
 [tool.coverage.report]
-fail_under = 65
+fail_under = 85
 show_missing = true
 skip_covered = true
