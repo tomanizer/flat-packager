@@ -24,14 +24,26 @@ From a checkout:
 python3 -m pip install .
 ```
 
-For development:
+For development, use a separate virtual environment per checkout. The
+examples use a POSIX shell and Python 3.12, matching the CI tooling jobs.
 
 ```bash
+python3.12 -m venv .venv
+. .venv/bin/activate
 python3 -m pip install -e ".[dev]"
 make test
+make lint
+make coverage
+make release-check
 ```
 
-This installs four console commands:
+Run `make test` for the unit suite. `make lint` checks code style, formatting
+and types with the same pinned Ruff and mypy versions as CI. `make coverage`
+reruns the suite with branch coverage and enforces an 85% floor.
+`make release-check` runs tests, builds the wheel and source distribution,
+and checks both with Twine. It does not publish anything.
+
+The package installs four console commands:
 
 ```bash
 flat-pack --help

@@ -1,4 +1,4 @@
-.PHONY: format test coverage build dist-check release-check clean
+.PHONY: lint format test coverage build dist-check release-check clean
 
 test:  ## Run unit tests
 	python3 -m unittest discover -s tests
