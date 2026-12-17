@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import errno
 import hashlib
 import os
 import shutil
@@ -195,6 +196,33 @@ def parse_args() -> argparse.Namespace:
 GITHUB_PREFIX = "gh:"
 
 
+def _source_label(source: str, root: Path | None = None) -> str:
+    """Keep the repository identity, never URL userinfo, query or fragment."""
+    # Strip whole queries: even an unfamiliar parameter can carry a token.
+    base = source.partition("?")[0].partition("#")[0]
+    if "://" in base or base.startswith("//"):
+        try:
+            url = urlsplit(base)
+        except ValueError:
+            # Invalid authorities (e.g. unmatched IPv6 brackets) may contain secrets.
+            return "remote"
+        if url.netloc or url.scheme == "file":
+            host = url.netloc.rpartition("@")[2]  # retain brackets and port
+            return url._replace(netloc=host).geturl()
+        if url.scheme:
+            return "remote"
+    # Local directories can also start with gh: or look like scp remotes.
+    if root is not None and Path(source).absolute() == root.absolute():
+        return source
+    if base.startswith((GITHUB_PREFIX, "git@")):
+        return base
+    # Other scp-like remotes can specify a private SSH username.
+    authority, colon, _ = base.partition(":")
+    if colon and "@" in authority and "/" not in authority and "\\" not in authority:
+        return base.partition("@")[2]
+    return source
+
+
 def github_shorthand(source: str) -> tuple[str, str] | None:
     """``(owner, repo)`` for ``owner/repo``-shaped text, otherwise None."""
     parts = source.split("/")
@@ -212,7 +240,7 @@ def clone_url(source: str) -> str | None:
     if source.startswith(GITHUB_PREFIX):
         shorthand = github_shorthand(source.removeprefix(GITHUB_PREFIX))
         if shorthand is None:
-            raise SystemExit(f"expected gh:owner/repo, got: {source}")
+            raise SystemExit(f"expected gh:owner/repo, got: {_source_label(source)}")
         owner, repo = shorthand
         return f"https://github.com/{owner}/{repo.removesuffix('.git')}.git"
     if source.startswith(("http://", "https://", "ssh://", "git@")) or source.endswith(".git"):
@@ -224,8 +252,9 @@ def repo_name_from_source(source: str) -> str:
     """Derive a directory name for a remote clone from its URL or owner/repo."""
     if "://" in source:
         repo_path = urlsplit(source).path
-    elif ":" in source and "@" in source.split(":", 1)[0]:
-        repo_path = source.split(":", 1)[1]  # scp-like: git@host:owner/repo.git
+    elif ":" in source and "/" not in source.split(":", 1)[0]:
+        # An scp-like label can omit the SSH username: host:repo.git.
+        repo_path = source.split(":", 1)[1]
     else:
         repo_path = source
     segments = [segment for segment in repo_path.split("/") if segment]
@@ -242,7 +271,17 @@ def _prepare_source(
     shallow: bool = True,
 ) -> tuple[Path, str | None]:
     path = Path(source).expanduser()
-    if path.exists():
+    label = _source_label(source)
+    try:
+        local = path.exists()
+    except OSError as exc:
+        # A long token can exceed filesystem limits even for a valid URL.
+        if label == source:
+            raise
+        if exc.errno != errno.ENAMETOOLONG:
+            raise SystemExit(f"cannot check source {label}: {exc.strerror}") from None
+        local = False
+    if local:
         if branch is not None:
             raise SystemExit("--branch can only be used with remote git repositories")
         return path.resolve(), None
@@ -251,13 +290,14 @@ def _prepare_source(
     if url is None:
         if github_shorthand(source) is not None:
             raise SystemExit(
-                f"source does not exist: {source} "
-                f"(to pack the GitHub repository, use {GITHUB_PREFIX}{source})"
+                f"source does not exist: {label} "
+                f"(to pack the GitHub repository, use {GITHUB_PREFIX}{label})"
             )
-        raise SystemExit(f"source does not exist and does not look like a git repo: {source}")
+        raise SystemExit(f"source does not exist and does not look like a git repo: {label}")
 
+    clone_label = _source_label(url)
     temp_dir = tempfile.mkdtemp(prefix="repo-flat-clone-")
-    clone_path = Path(temp_dir) / repo_name_from_source(url)
+    clone_path = Path(temp_dir) / repo_name_from_source(clone_label)
     command = ["git", "clone"]
     if shallow:
         command.extend(["--depth", "1"])
@@ -270,11 +310,13 @@ def _prepare_source(
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     try:
         try:
-            subprocess.run(command, check=True, env=env)
+            # Git can echo a credential-bearing URL on either stream.
+            stream = subprocess.DEVNULL if clone_label != url else None
+            subprocess.run(command, check=True, env=env, stdout=stream, stderr=stream)
         except FileNotFoundError as exc:
             raise SystemExit("git is required to clone remote repositories") from exc
         except subprocess.CalledProcessError as exc:
-            raise SystemExit(f"git clone failed with exit code {exc.returncode}") from exc
+            raise SystemExit(f"git clone failed with exit code {exc.returncode}") from None
     except BaseException:
         # Including Ctrl-C: the caller only removes the clone once it has it.
         shutil.rmtree(temp_dir, ignore_errors=True)
@@ -449,7 +491,7 @@ def archive_header(
         "type": ARCHIVE_KIND,
         "version": format_version,
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "source": source_label,
+        "source": _source_label(source_label, root),
         "root_name": root.name,
         "tracked_only": tracked_only,
         "format": "chunked-jsonl" if format_version == 2 else "inline-jsonl",
