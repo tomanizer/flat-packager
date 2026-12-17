@@ -17,6 +17,7 @@ import golden_tree
 from flat_packager import restore_archive
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "archives"
+LARGE_TEXT_FIXTURE = "0.5.2/v2-large-text.flat.txt.gz"
 EXPECTED_FIXTURES = {
     "0.4.2/v1-base64.flat.txt",
     "0.4.2/v2-base64.flat.txt",
@@ -24,6 +25,7 @@ EXPECTED_FIXTURES = {
     "0.5.2/v1-utf8.flat.txt",
     "0.5.2/v2-auto.flat.txt",
     "0.5.2/v2-auto.flat.txt.gz",
+    LARGE_TEXT_FIXTURE,
 }
 # Windows runners can't reliably create symlinks or keep exec bits.
 ON_WINDOWS = os.name == "nt"
@@ -66,9 +68,9 @@ class GoldenArchiveTests(unittest.TestCase):
                 actual = hashlib.sha256((FIXTURES / name).read_bytes()).hexdigest()
                 self.assertEqual(actual, digest)
 
-    def test_every_fixture_restores_to_canonical_tree(self) -> None:
+    def test_canonical_fixtures_restore_to_canonical_tree(self) -> None:
         expected = golden_tree.expected(symlinks_as_files=ON_WINDOWS, check_exec=not ON_WINDOWS)
-        for name in fixture_paths():
+        for name in sorted(EXPECTED_FIXTURES - {LARGE_TEXT_FIXTURE}):
             with self.subTest(fixture=name):
                 output = self.tmp / name.replace("/", "_")
                 restore_archive(
@@ -80,6 +82,22 @@ class GoldenArchiveTests(unittest.TestCase):
                 )
                 actual = golden_tree.describe(output, check_exec=not ON_WINDOWS)
                 self.assertEqual(actual, expected)
+
+    def test_restore_text_above_default_inline_limit(self) -> None:
+        output = self.tmp / "restored"
+        restore_archive(
+            archive_path=FIXTURES / LARGE_TEXT_FIXTURE,
+            output_dir=output,
+            overwrite=False,
+            verify_only=False,
+            no_symlinks=False,
+        )
+        # Four distinct 1 MiB chunks plus a one-byte tail in the 0.5.2 archive.
+        expected = b"".join(letter * (1024 * 1024) for letter in (b"A", b"B", b"C", b"D")) + b"\n"
+        path = output / "large.txt"
+        self.assertEqual(list(output.iterdir()), [path])
+        self.assertFalse(path.is_symlink())
+        self.assertEqual(path.read_bytes(), expected)
 
     def test_every_fixture_verifies(self) -> None:
         for name in fixture_paths():
