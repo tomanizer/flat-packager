@@ -28,6 +28,8 @@ All notable changes to this project are documented in this file.
 - `flat-pack` warnings and errors escape control characters like the other
   commands, and a Markdown export whose `--include` matches nothing reports
   the same message as a JSONL archive.
+- Document filename-only checks and how to keep earlier exports out of
+  repeated exports.
 
 ### Fixed
 
