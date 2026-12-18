@@ -127,6 +127,22 @@ mistyped local path is never sent to GitHub. Clones run with
 `GIT_TERMINAL_PROMPT=0`: if git needs a username or password it fails instead
 of waiting for input (credential helpers and SSH keys still work).
 
+Archives and Markdown exports omit the username, password, query and
+fragment from the source URL. For example,
+`https://user@example.org/org/repo.git?ref=main` appears as
+`https://example.org/org/repo.git`, including in `flat-inspect`. The scheme,
+host, port and repository path normally remain visible. If the URL is
+ambiguous, for example when an SSH username contains a literal `#`, the
+source label and clone directory name are both `remote`. Local paths and
+`gh:owner/repo` labels remain visible.
+
+Git receives the original URL. When it contains credentials, a query or a
+fragment, `flat-pack` hides Git's clone output and reports the exit code on
+failure. Prefer credential helpers or SSH keys. A URL can still appear in
+shell history, process arguments or the clone's `.git/config`, including
+with `--keep-clone` or `--include-git`. Source label cleanup leaves file
+contents unchanged.
+
 Remote repositories are cloned with `--depth 1` by default. You can select a
 branch or tag, include submodules, or request a full clone:
 

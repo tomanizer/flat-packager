@@ -20,6 +20,7 @@ from typing import TextIO
 from ._output import open_output
 from ._read import checked_blocks, open_source_file, read_exactly, validate_regular_file
 from ._selection import checked_rel, git_rev_parse, normalise_selection, select_paths
+from ._source import display_source
 from ._terminal import human_size
 from .archive import MARKDOWN_MARKER
 from .pack import DEFAULT_MAX_INLINE_TEXT_BYTES
@@ -293,7 +294,7 @@ def build_markdown(
         files = [entry for entry in entries if entry.kind == "file"]
         handle.write(f"{MARKDOWN_MARKER}: one-way, cannot be restored with flat-unpack -->\n")
         handle.write(f"# {root.name}\n\n")
-        handle.write(f"- Source: {code_span(source_label)}\n")
+        handle.write(f"- Source: {code_span(display_source(source_label, root))}\n")
         if subdir is not None:
             handle.write(f"- Subdirectory: {code_span(subdir)}\n")
         commit = git_commit(root)
