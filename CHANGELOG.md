@@ -33,6 +33,9 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Archives and Markdown exports now omit URL credentials, queries and
+  fragments from source labels. `flat-pack` also suppresses Git's clone
+  output for these URLs to keep them out of diagnostics.
 - `flat-pack` now rejects selected names containing a literal backslash
   before replacing an existing archive. Both v1 and v2 previously allowed
   these names on POSIX, producing archives that failed verification.

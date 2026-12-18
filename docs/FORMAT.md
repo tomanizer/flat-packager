@@ -41,8 +41,8 @@ are processed in order, in a single pass.
 | `type`         | string  | yes      | Always `"repo-flat-archive"`. |
 | `version`      | integer | yes      | `1` or `2`. Readers MUST reject other values. |
 | `created_at`   | string  | no       | ISO 8601 UTC timestamp of packing. |
-| `source`       | string  | no       | The source argument given to `flat-pack` (a path, a URL, or `gh:owner/repo`; before 0.7.0 also a bare `owner/repo`). |
-| `root_name`    | string  | no       | Name of the packed directory (the repository name for remote sources). |
+| `source`       | string  | no       | Display label for a local path, Git URL or `gh:owner/repo`. Before 0.7.0, a bare `owner/repo` could also identify a GitHub repository. |
+| `root_name`    | string  | no       | Name of the packed directory. For a remote clone, this is usually the repository name, or `remote` for an ambiguous URL. |
 | `tracked_only` | boolean | no       | Whether only git-tracked files were packed. |
 | `format`       | string  | no       | `"inline-jsonl"` (v1) or `"chunked-jsonl"` (v2). |
 | `chunk_size`   | integer | no       | v2 only: maximum decoded bytes per chunk used by the writer. |
@@ -51,6 +51,12 @@ are processed in order, in a single pass.
 
 Only `type` and `version` are validated. The other fields are informational.
 Readers MUST ignore header fields they do not know.
+
+`flat-pack` omits URL credentials, queries and fragments from `source`.
+If it cannot reliably separate credentials from the host, it uses `remote`
+for the label. Older archives may contain URLs with credentials.
+`flat-inspect` displays the stored values without removing credentials,
+including in JSON output.
 
 ## 3. Paths
 

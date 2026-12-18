@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import errno
 import hashlib
 import os
 import shutil
@@ -14,7 +15,7 @@ import tempfile
 import warnings
 from collections.abc import Iterator
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, TextIO, TypeVar
 from urllib.parse import urlsplit
 
@@ -22,6 +23,7 @@ from ._deprecation import warn_positional
 from ._output import open_output
 from ._read import checked_blocks, open_source_file, read_exactly, validate_regular_file
 from ._selection import DIR, SYMLINK, checked_rel, normalise_selection, select_paths
+from ._source import SourceLabel, display_source, scp_parts
 from ._terminal import run_main
 from .archive import (
     ARCHIVE_KIND,
@@ -212,7 +214,7 @@ def clone_url(source: str) -> str | None:
     if source.startswith(GITHUB_PREFIX):
         shorthand = github_shorthand(source.removeprefix(GITHUB_PREFIX))
         if shorthand is None:
-            raise SystemExit(f"expected gh:owner/repo, got: {source}")
+            raise SystemExit(f"expected gh:owner/repo, got: {display_source(source)}")
         owner, repo = shorthand
         return f"https://github.com/{owner}/{repo.removesuffix('.git')}.git"
     if source.startswith(("http://", "https://", "ssh://", "git@")) or source.endswith(".git"):
@@ -224,13 +226,20 @@ def repo_name_from_source(source: str) -> str:
     """Derive a directory name for a remote clone from its URL or owner/repo."""
     if "://" in source:
         repo_path = urlsplit(source).path
-    elif ":" in source and "@" in source.split(":", 1)[0]:
-        repo_path = source.split(":", 1)[1]  # scp-like: git@host:owner/repo.git
+    elif (parts := scp_parts(source)) is not None:
+        repo_path = parts[1]
     else:
         repo_path = source
     segments = [segment for segment in repo_path.split("/") if segment]
     name = (segments[-1] if segments else "").removesuffix(".git")
-    if not name or name in {".", ".."} or "\\" in name or "\0" in name:
+    # A drive-qualified name can replace the temporary directory on Windows.
+    if (
+        not name
+        or name in {".", ".."}
+        or "\\" in name
+        or "\0" in name
+        or PureWindowsPath(name).drive
+    ):
         return "repo"
     return name
 
@@ -242,7 +251,17 @@ def _prepare_source(
     shallow: bool = True,
 ) -> tuple[Path, str | None]:
     path = Path(source).expanduser()
-    if path.exists():
+    label = display_source(source)
+    try:
+        local = path.exists()
+    except OSError as exc:
+        # A long token can exceed filesystem limits even for a valid URL.
+        if label == source:
+            raise
+        if exc.errno != errno.ENAMETOOLONG:
+            raise SystemExit(f"cannot check source {label}: {exc.strerror}") from None
+        local = False
+    if local:
         if branch is not None:
             raise SystemExit("--branch can only be used with remote git repositories")
         return path.resolve(), None
@@ -251,13 +270,14 @@ def _prepare_source(
     if url is None:
         if github_shorthand(source) is not None:
             raise SystemExit(
-                f"source does not exist: {source} "
-                f"(to pack the GitHub repository, use {GITHUB_PREFIX}{source})"
+                f"source does not exist: {label} "
+                f"(to pack the GitHub repository, use {GITHUB_PREFIX}{label})"
             )
-        raise SystemExit(f"source does not exist and does not look like a git repo: {source}")
+        raise SystemExit(f"source does not exist and does not look like a git repo: {label}")
 
+    clone_label = display_source(url)
     temp_dir = tempfile.mkdtemp(prefix="repo-flat-clone-")
-    clone_path = Path(temp_dir) / repo_name_from_source(url)
+    clone_path = Path(temp_dir) / repo_name_from_source(clone_label)
     command = ["git", "clone"]
     if shallow:
         command.extend(["--depth", "1"])
@@ -270,11 +290,13 @@ def _prepare_source(
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     try:
         try:
-            subprocess.run(command, check=True, env=env)
+            # Git can echo a credential-bearing URL on either stream.
+            stream = subprocess.DEVNULL if clone_label != url else None
+            subprocess.run(command, check=True, env=env, stdout=stream, stderr=stream)
         except FileNotFoundError as exc:
             raise SystemExit("git is required to clone remote repositories") from exc
         except subprocess.CalledProcessError as exc:
-            raise SystemExit(f"git clone failed with exit code {exc.returncode}") from exc
+            raise SystemExit(f"git clone failed with exit code {exc.returncode}") from None
     except BaseException:
         # Including Ctrl-C: the caller only removes the clone once it has it.
         shutil.rmtree(temp_dir, ignore_errors=True)
@@ -449,7 +471,7 @@ def archive_header(
         "type": ARCHIVE_KIND,
         "version": format_version,
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "source": source_label,
+        "source": display_source(source_label, root),
         "root_name": root.name,
         "tracked_only": tracked_only,
         "format": "chunked-jsonl" if format_version == 2 else "inline-jsonl",
@@ -602,7 +624,9 @@ def main() -> int:
         options: dict[str, Any] = {
             "root": root,
             "output_path": output_path,
-            "source_label": args.source,
+            "source_label": SourceLabel(
+                args.source if temp_dir is None else display_source(args.source)
+            ),
             "tracked_only": args.tracked_only,
             "include_git": args.include_git,
             "exclude_patterns": args.exclude,
