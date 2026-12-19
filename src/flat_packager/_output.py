@@ -1,4 +1,4 @@
-"""Write an archive or export so that a failure never destroys an existing file."""
+"""Stage archives and Markdown exports for replacement where possible."""
 
 from __future__ import annotations
 
@@ -47,14 +47,14 @@ def is_staging_dir(path: str | Path, staging_dirs: Sequence[Path]) -> bool:
 def atomic_output(output_path: Path, staging_dirs: list[Path] | None = None) -> Iterator[Path]:
     """Yield the path to write the output to, and put it in place on success.
 
-    A regular file (or a new path) is written in a staging directory next to
-    it and renamed over ``output_path`` only once complete, so a failed or
-    interrupted pack leaves any previous file untouched. A symlinked output is
-    followed, so the link itself is kept. An existing file keeps its mode.
+    Normally we stage beside the destination and rename the completed file
+    into place. An existing regular file keeps its mode. A symlinked output
+    is followed, so the link itself is kept.
 
-    If a writable file has a read-only parent, stage elsewhere and copy
-    into the file only after packing succeeds. This final copy is not atomic.
-    Devices and FIFOs are written directly.
+    If staging beside an existing writable file fails, stage in the system
+    temporary directory. Validation failures leave the old file intact, but
+    a failure or interruption during the final copy can leave partial output.
+    New paths without sibling staging, devices and FIFOs are written directly.
 
     The staging directory is appended to ``staging_dirs``, if given, so a path
     walk that is still running can leave it out.

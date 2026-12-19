@@ -288,8 +288,9 @@ def build_markdown(
             check_secret(rel, fail_on_secrets)
             entries.append(Entry(rel, "file", path))
 
-    # Written to a staging file that replaces the output only once complete,
-    # so a failed or interrupted export leaves an existing file untouched.
+    # Normally open_output renames the completed export into place. If it
+    # cannot stage beside an existing file, interrupting the fallback copy
+    # can leave a partial export.
     with open_output(output_path, compression) as handle:
         files = [entry for entry in entries if entry.kind == "file"]
         handle.write(f"{MARKDOWN_MARKER}: one-way, cannot be restored with flat-unpack -->\n")
