@@ -13,6 +13,8 @@ All notable changes to this project are documented in this file.
   GitHub. Existing local paths and explicit Git URLs still work.
 - The archive format is unchanged. Readers support v1 and v2, including
   gzip. The Python API retains the defaults and migration warnings from 0.6.
+  With `build_archive(Path("."), ...)`, subdirectory paths and filters
+  stay relative to the repository root.
 
 ### Changed
 

@@ -227,6 +227,27 @@ class MarkdownSelectionTests(MarkdownTestCase):
         text = render(self.source, self.output, include_patterns=["*.py"])
         self.assertIn("keep.py", text)
 
+    def test_nested_subdir_from_current_directory_keeps_root_relative_paths(self) -> None:
+        folder = self.source / "src" / "pkg"
+        folder.mkdir(parents=True)
+        (folder / "public.py").write_text("visible\n")
+        (folder / "private.py").write_text("SYNTHETIC_PRIVATE\n")
+        previous = Path.cwd()
+        try:
+            os.chdir(self.source)
+            text = render(
+                Path("."),
+                self.output,
+                subdir="src/pkg",
+                include_patterns=["/src/pkg/*.py"],
+                exclude_patterns=["/src/pkg/private.py"],
+            )
+        finally:
+            os.chdir(previous)
+        self.assertIn("### `src/pkg/public.py`", text)
+        self.assertNotIn("private.py", text)
+        self.assertNotIn("SYNTHETIC_PRIVATE", text)
+
     def test_tracked_subdir_only_reports_skipped_paths_inside_it(self) -> None:
         for rel in ("src/app.py", "src/node_modules/dep.js", "node_modules/top.js"):
             path = self.source / rel

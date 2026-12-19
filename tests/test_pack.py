@@ -972,6 +972,29 @@ class IncludeAndSubdirTests(PackTestCase):
         restored = self.restore()
         self.assertEqual((restored / "src" / "pkg" / "b.py").read_text(), "b\n")
 
+    def test_subdir_from_current_directory_respects_root_relative_filters(self) -> None:
+        self.init_git_repo()
+        self.make_tree()
+        (self.source / ".gitignore").write_text("/src/pkg/data.json\n")
+        previous = Path.cwd()
+        try:
+            os.chdir(self.source)
+            pack(
+                Path("."),
+                self.archive,
+                subdir="src",
+                respect_gitignore=True,
+                exclude_patterns=["/src/a.py", "/src/pkg/deep"],
+            )
+        finally:
+            os.chdir(previous)
+
+        self.assertEqual(
+            set(archive_paths(self.archive)), {"src", "src/empty", "src/pkg", "src/pkg/b.py"}
+        )
+        restored = self.restore()
+        self.assertEqual((restored / "src/pkg/b.py").read_text(), "b\n")
+
     def test_subdir_with_tracked_only_and_include(self) -> None:
         self.make_tree()
         self.init_git_repo()

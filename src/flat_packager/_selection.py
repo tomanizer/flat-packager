@@ -358,9 +358,6 @@ def walked_paths(
     skipped: set[str] | None,
     staging_dirs: Sequence[Path],
 ) -> Iterator[Selected]:
-    root_str = os.fspath(root)
-    prefix_len = len(os.path.join(root_str, ""))
-
     def unreadable(exc: OSError) -> NoReturn:
         # os.walk would otherwise skip the directory, and everything in it, silently.
         where = exc.filename if exc.filename is not None else start or root
@@ -375,6 +372,7 @@ def walked_paths(
         ) from exc
 
     def left_out(rel: str, name: str, is_dir: bool) -> bool:
+        # Validate UTF-8 only on emission so an unselected name cannot fail the pack.
         # record_skipped goes last: it records what the default excludes skip.
         return (
             (not include_git and is_git_metadata_name(name))
@@ -386,12 +384,12 @@ def walked_paths(
     name_of = attrgetter("name")
     # Same order as os.walk(topdown=True) with sorted names: depth first.
     start_str = os.fspath(start or root)
-    stack = [start_str]
+    # A subdir joined to Path(".") loses the "./" prefix. Carry the archive
+    # path with each directory so filtering never depends on that spelling.
+    start_rel = start.relative_to(root).as_posix() if start is not None else ""
+    stack = [(start_str, start_rel)]
     while stack:
-        current = stack.pop()
-        # Names are validated as UTF-8 only when a path is emitted, so entries
-        # that --include leaves out cannot fail the pack.
-        rel_current = current[prefix_len:].replace(os.sep, "/") if current != root_str else ""
+        current, rel_current = stack.pop()
         # A directory replaced by a symlink after its parent was listed must
         # not be followed out of the tree.
         if current != start_str and os.path.islink(current):
@@ -427,10 +425,10 @@ def walked_paths(
                 continue
             if is_staging_dir(entry.path, staging_dirs):
                 continue
-            kept_dirs.append(entry.path)
+            kept_dirs.append((entry.path, rel))
         stack.extend(reversed(kept_dirs))
 
-        if current != root_str:
+        if rel_current:
             yield rel_current, current, DIR
 
         yield from symlink_dirs
