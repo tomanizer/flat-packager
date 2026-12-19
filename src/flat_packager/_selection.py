@@ -452,8 +452,12 @@ def parent_dirs_for_tracked_files(root: Path, files: Iterable[Selected]) -> list
     for rel, _path, _kind in files:
         if rel.rpartition("/")[0] not in seen:
             ordered.extend(missing_parents(root_str, rel, seen))
-    # A tracked directory may have been replaced by a symlink in the work tree.
-    return [(rel, path, SYMLINK if os.path.islink(path) else DIR) for rel, path, _kind in ordered]
+    # Git lists index paths even when a parent in the working tree has
+    # become a symlink. Following it could read files outside the source.
+    for rel, path, _kind in ordered:
+        if stat.S_ISLNK(os.lstat(path).st_mode):
+            raise ValueError(f"cannot pack tracked files under a symlink: {rel}")
+    return ordered
 
 
 def no_match_message(include_patterns: list[str], subdir: str | None, tracked: bool) -> str:

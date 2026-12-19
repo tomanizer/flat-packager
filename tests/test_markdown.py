@@ -228,10 +228,13 @@ class MarkdownSelectionTests(MarkdownTestCase):
         self.assertIn("keep.py", text)
 
     def test_nested_subdir_from_current_directory_keeps_root_relative_paths(self) -> None:
+        subprocess.run(["git", "-C", str(self.source), "init", "-q"], check=True)
+        (self.source / ".gitignore").write_text("/src/pkg/ignored.py\n")
         folder = self.source / "src" / "pkg"
         folder.mkdir(parents=True)
         (folder / "public.py").write_text("visible\n")
         (folder / "private.py").write_text("SYNTHETIC_PRIVATE\n")
+        (folder / "ignored.py").write_text("SYNTHETIC_IGNORED\n")
         previous = Path.cwd()
         try:
             os.chdir(self.source)
@@ -239,6 +242,7 @@ class MarkdownSelectionTests(MarkdownTestCase):
                 Path("."),
                 self.output,
                 subdir="src/pkg",
+                respect_gitignore=True,
                 include_patterns=["/src/pkg/*.py"],
                 exclude_patterns=["/src/pkg/private.py"],
             )
@@ -247,6 +251,8 @@ class MarkdownSelectionTests(MarkdownTestCase):
         self.assertIn("### `src/pkg/public.py`", text)
         self.assertNotIn("private.py", text)
         self.assertNotIn("SYNTHETIC_PRIVATE", text)
+        self.assertNotIn("ignored.py", text)
+        self.assertNotIn("SYNTHETIC_IGNORED", text)
 
     def test_tracked_subdir_only_reports_skipped_paths_inside_it(self) -> None:
         for rel in ("src/app.py", "src/node_modules/dep.js", "node_modules/top.js"):

@@ -77,8 +77,8 @@ source URLs, and `flat-inspect` displays the stored values.
 
 ### Python API changes coming in 1.0
 
-The Python API keeps the defaults and `DeprecationWarning` messages
-introduced in 0.6. These upcoming changes apply only to Python callers.
+The Python API keeps the 0.6 defaults and continues to emit
+`DeprecationWarning` for the following changes planned for 1.0.
 
 | Change in 1.0 | Do this now to be unaffected |
 |---|---|
@@ -211,9 +211,10 @@ To include only tracked git files:
 flat-pack /path/to/repo repo.flat.txt --tracked-only
 ```
 
-With `--tracked-only`, files of checked-out submodules are included. Tracked
-files deleted from the working tree, and submodules that are not checked out,
-are skipped with a warning.
+With `--tracked-only`, files of checked-out submodules are included. Missing
+tracked files and uninitialised submodules trigger a warning. If a selected
+file's parent directory has become a symlink in the working tree, packing
+stops. Restore the directory or exclude its path before trying again.
 
 Useful options:
 
@@ -361,9 +362,9 @@ flat-unpack repo.flat.txt restored-repo --overwrite
 ```
 
 `--overwrite` replaces the directory and deletes its current contents.
-To guard against costly mistakes, it refuses to
-replace your home directory, the current directory, any directory containing
-either of them, and a directory that contains the archive being restored.
+It refuses to replace your home directory, the current directory, any
+directory containing either of them, or a directory that contains the
+archive being restored.
 
 Restores are staged in a temporary sibling directory and moved into place only
 after the full archive validates and writes successfully. If validation fails,

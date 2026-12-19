@@ -38,6 +38,9 @@ All notable changes to this project are documented in this file.
 - Both archive versions reject selected names containing a literal backslash
   before replacing an existing archive. These names previously produced
   archives on POSIX that failed verification.
+- `--tracked-only` rejects selected paths below a symlink in the working
+  tree. Following the link could include files from outside the source in
+  either export format and produce archives that failed verification.
 - Walking an unreadable directory now stops both writers with an error that
   names the directory. The walk also checks for queued directories that
   have become symlinks before descending into them.
