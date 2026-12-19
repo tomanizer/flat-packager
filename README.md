@@ -346,8 +346,11 @@ To gzip-compress an archive:
 flat-pack /path/to/repo repo.flat.txt.gz --compress gzip
 ```
 
-`--compress auto` is the default and writes gzip when the output path ends in
-`.gz`. Restore, inspect, and verify commands auto-detect gzip archives.
+With `--compress auto` (the default), `flat-pack` writes gzip when the
+resolved output path ends in `.gz`. For a symlink, the CLI uses the target
+name while Python's `build_archive()` uses the name you pass in. Use
+`--compress gzip` or `--compress none` to choose explicitly. Restore,
+inspect and verify detect gzip from the file contents.
 
 ## Restore a Repository
 
@@ -443,6 +446,8 @@ written as text files instead.
 
 ## Limitations
 
+- Pack a stable working tree. The checks for changed files and symlinked
+  directories cannot detect every concurrent change to the source.
 - Binary files, and any file with `--text-encoding base64`, are base64
   encoded, so they take about a third more space than the raw bytes. Use gzip
   compression when archive size matters.
