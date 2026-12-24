@@ -45,6 +45,22 @@ def git(root: Path, *args: str) -> None:
     )
 
 
+def add_conflict(root: Path, rel: str) -> None:
+    """Leave ``rel`` unmerged in the index of ``root``: stages 1, 2 and 3."""
+    entries = b""
+    for stage in (b"1", b"2", b"3"):
+        oid = subprocess.run(
+            ["git", "-C", str(root), "hash-object", "-w", "--stdin"],
+            input=b"stage " + stage + b"\n",
+            check=True,
+            stdout=subprocess.PIPE,
+        ).stdout.strip()
+        entries += b"100644 " + oid + b" " + stage + b"\t" + os.fsencode(rel) + b"\0"
+    subprocess.run(
+        ["git", "-C", str(root), "update-index", "-z", "--index-info"], input=entries, check=True
+    )
+
+
 def archive_paths(archive: Path) -> dict[str, str]:
     """Map archived path -> record type (excluding header, chunks and end)."""
     paths: dict[str, str] = {}
@@ -198,6 +214,115 @@ class TrackedOnlyTests(PackTestCase):
         self.assertIn("submodule", stderr.getvalue())
         self.assertIn("sub", stderr.getvalue())
         self.restore()
+
+
+class DuplicateTrackedPathTests(PackTestCase):
+    """Git lists an unmerged path once per index stage."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.init_git_repo()
+        (self.source / "pkg").mkdir()
+        (self.source / "keep.txt").write_text("keep\n")
+        (self.source / "pkg" / "conflict.txt").write_text("SYNTHETIC_CONFLICT\n")
+        git(self.source, "add", "keep.txt")
+        add_conflict(self.source, "pkg/conflict.txt")
+
+    def run_cli(self, output: Path, *options: str) -> tuple[int, str]:
+        from flat_packager.pack import main as pack_main
+
+        command = ["flat-pack", str(self.source), str(output), "--tracked-only", *options]
+        with (
+            patch.object(sys, "argv", command),
+            redirect_stderr(io.StringIO()) as stderr,
+            redirect_stdout(io.StringIO()),
+        ):
+            return pack_main(), stderr.getvalue()
+
+    def file_records(self) -> list[str]:
+        """Every file record's path, keeping the repeats archive_paths() hides."""
+        return [
+            record["path"]
+            for _line, record in read_json_lines(self.archive)
+            if record["type"] == "file"
+        ]
+
+    def verify(self, archive: Path) -> None:
+        restore_archive(
+            archive_path=archive,
+            output_dir=self.work_dir / "unused",
+            overwrite=False,
+            verify_only=True,
+            no_symlinks=False,
+        )
+
+    def test_conflict_keeps_the_previous_archive(self) -> None:
+        for version in ("1", "2"):
+            for suffix in ("txt", "txt.gz"):
+                with self.subTest(version=version, suffix=suffix):
+                    options = ("--format-version", version)
+                    output = self.work_dir / f"v{version}.{suffix}"
+                    status, stderr = self.run_cli(output, *options)
+                    self.assertEqual(status, 1)
+                    self.assertFalse(output.exists())
+
+                    self.assertEqual(self.run_cli(output, *options, "--include", "keep.txt")[0], 0)
+                    previous = output.read_bytes()
+                    status, stderr = self.run_cli(output, *options)
+                    self.assertEqual(status, 1)
+                    self.assertEqual(output.read_bytes(), previous)
+                    self.verify(output)
+
+                    self.assertEqual(stderr.count("\n"), 1)
+                    self.assertTrue(stderr.startswith("error: "), stderr)
+                    self.assertIn("pkg/conflict.txt", stderr)
+                    self.assertIn("git add", stderr)
+                    self.assertIn("--exclude", stderr)
+                    self.assertNotIn("SYNTHETIC_CONFLICT", stderr)
+
+    def test_conflict_raises_value_error_for_python_callers(self) -> None:
+        with self.assertRaisesRegex(ValueError, "more than once.*pkg/conflict.txt"):
+            pack(self.source, self.archive, tracked_only=True)
+        self.assertFalse(self.archive.exists())
+
+    def test_conflict_outside_the_selection_does_not_block(self) -> None:
+        (self.source / "lib").mkdir()
+        (self.source / "lib" / "a.txt").write_text("a\n")
+        git(self.source, "add", "lib/a.txt")
+        for options, expected in (
+            ({"include_patterns": ["keep.txt"]}, ["keep.txt"]),
+            ({"exclude_patterns": ["pkg/conflict.txt"]}, ["keep.txt", "lib/a.txt"]),
+            ({"subdir": "lib"}, ["lib/a.txt"]),
+        ):
+            with self.subTest(options=options):
+                pack(self.source, self.archive, tracked_only=True, **options)
+                self.assertEqual(self.file_records(), expected)
+                self.verify(self.archive)
+
+    def test_resolved_conflict_packs_once(self) -> None:
+        # Same content under another path is not a repeat.
+        shutil.copy(self.source / "pkg" / "conflict.txt", self.source / "pkg" / "twin.txt")
+        git(self.source, "add", ".")
+        pack(self.source, self.archive, tracked_only=True)
+        self.assertEqual(self.file_records(), ["keep.txt", "pkg/conflict.txt", "pkg/twin.txt"])
+        restored = self.restore()
+        for rel in self.file_records():
+            self.assertEqual((restored / rel).read_bytes(), (self.source / rel).read_bytes())
+
+    def test_walk_packs_a_conflicted_file_once(self) -> None:
+        pack(self.source, self.archive, respect_gitignore=True)
+        self.assertEqual(self.file_records(), ["keep.txt", "pkg/conflict.txt"])
+        self.verify(self.archive)
+
+    @unittest.skipIf(os.name == "nt", "Windows does not allow control characters in names")
+    def test_conflicted_name_is_escaped_in_the_diagnostic(self) -> None:
+        name = "bad\x1b[2J.txt"
+        (self.source / name).write_text("x\n")
+        add_conflict(self.source, name)
+        status, stderr = self.run_cli(self.archive, "--include", "bad*")
+        self.assertEqual(status, 1)
+        self.assertNotIn("\x1b", stderr)
+        self.assertIn("bad\\x1b[2J.txt", stderr)
 
 
 class ExcludeMatchingTests(unittest.TestCase):

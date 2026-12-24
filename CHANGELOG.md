@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- `--tracked-only` stops before writing if Git lists a selected path more than
+  once, as it does for an unresolved merge conflict. Previously `flat-pack`
+  could replace a good snapshot with an archive that failed verification, or
+  repeat the file in a Markdown export. Resolve and stage the file, or leave
+  it out with `--exclude`.
+
 ## [0.7.0] - 2026-12-19
 
 ### Upgrading from 0.6.0

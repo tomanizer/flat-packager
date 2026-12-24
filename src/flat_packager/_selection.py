@@ -511,9 +511,9 @@ def select_paths(
     given, recorded there (directories with a trailing ``/``).
 
     This is not a generator: option errors, the git queries, "--include
-    matched nothing" and (for ``tracked_only``) the file list are raised or
-    computed by the call itself, so callers can call it before they open, and
-    truncate, the output.
+    matched nothing" and (for ``tracked_only``) the file list and its repeated
+    paths are raised or computed by the call itself, so callers can call it
+    before they open, and truncate, the output.
     """
     output_path = output_path.resolve()
     if (
@@ -547,6 +547,14 @@ def select_paths(
         )
         if not files and (include_patterns or subdir is not None):
             raise ValueError(no_match_message(include_patterns, subdir, tracked=True))
+        # Git lists an unmerged path once per index stage. The list is sorted,
+        # so repeats are adjacent.
+        for (rel, _, _), (following, _, _) in itertools.pairwise(files):
+            if rel == following:
+                raise ValueError(
+                    f"git lists a selected path more than once: {rel} (if it has a merge "
+                    "conflict, resolve it and run 'git add', or leave it out with --exclude)"
+                )
         return iter([*parent_dirs_for_tracked_files(root, files), *files])
 
     ignored = gitignored_paths(root) if respect_gitignore else None
