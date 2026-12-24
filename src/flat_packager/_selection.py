@@ -547,15 +547,17 @@ def select_paths(
         )
         if not files and (include_patterns or subdir is not None):
             raise ValueError(no_match_message(include_patterns, subdir, tracked=True))
-        # Git lists an unmerged path once per index stage. The list is sorted,
-        # so repeats are adjacent.
-        for (rel, _, _), (following, _, _) in itertools.pairwise(files):
+        selected = [*parent_dirs_for_tracked_files(root, files), *files]
+        # Git lists an unmerged path once per index stage. In a file/directory
+        # conflict, a listed path can also be the parent of another.
+        by_path = sorted(selected, key=itemgetter(0))
+        for (rel, _, _), (following, _, _) in itertools.pairwise(by_path):
             if rel == following:
                 raise ValueError(
-                    f"git lists a selected path more than once: {rel} (if it has a merge "
+                    f"a selected path appears more than once: {rel} (if it has a merge "
                     "conflict, resolve it and run 'git add', or leave it out with --exclude)"
                 )
-        return iter([*parent_dirs_for_tracked_files(root, files), *files])
+        return iter(selected)
 
     ignored = gitignored_paths(root) if respect_gitignore else None
     start = None

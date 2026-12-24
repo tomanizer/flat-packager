@@ -45,10 +45,10 @@ def git(root: Path, *args: str) -> None:
     )
 
 
-def add_conflict(root: Path, rel: str) -> None:
-    """Leave ``rel`` unmerged in the index of ``root``: stages 1, 2 and 3."""
+def add_conflict(root: Path, rel: str, stages: tuple[bytes, ...] = (b"1", b"2", b"3")) -> None:
+    """Leave ``rel`` unmerged in the index of ``root``, once per stage."""
     entries = b""
-    for stage in (b"1", b"2", b"3"):
+    for stage in stages:
         oid = subprocess.run(
             ["git", "-C", str(root), "hash-object", "-w", "--stdin"],
             input=b"stage " + stage + b"\n",
@@ -284,6 +284,24 @@ class DuplicateTrackedPathTests(PackTestCase):
         with self.assertRaisesRegex(ValueError, "more than once.*pkg/conflict.txt"):
             pack(self.source, self.archive, tracked_only=True)
         self.assertFalse(self.archive.exists())
+
+    def test_file_directory_conflict_is_rejected(self) -> None:
+        # Git lists "x" once here, but it is also the parent of "x/y".
+        (self.source / "x").mkdir()
+        (self.source / "x" / "y").write_text("y\n")
+        git(self.source, "add", "x/y")
+        add_conflict(self.source, "x", stages=(b"2",))
+        self.archive.write_bytes(b"previous")
+        for options in (
+            ("--format-version", "1"),
+            ("--format-version", "2"),
+            ("--output-format", "markdown"),
+        ):
+            with self.subTest(options=options):
+                status, stderr = self.run_cli(self.archive, *options, "--include", "x")
+                self.assertEqual(status, 1)
+                self.assertIn("more than once: x (", stderr)
+                self.assertEqual(self.archive.read_bytes(), b"previous")
 
     def test_conflict_outside_the_selection_does_not_block(self) -> None:
         (self.source / "lib").mkdir()
