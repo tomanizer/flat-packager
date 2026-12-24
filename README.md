@@ -6,11 +6,14 @@ original folder structure from that archive.
 The default archive format is newline-delimited JSON. Text files up to 4 MiB
 are stored inline as readable UTF-8, and other files as chunked base64. Text
 files, binary files, empty directories, and symlinks survive the round trip
-byte for byte. Restores validate archive paths, duplicate entries, symlink
-ancestry, chunk ordering, and recorded SHA-256 hashes before writing file
-contents.
+byte for byte. Restores check archive paths, duplicate entries, symlink
+ancestry, chunk ordering and SHA-256 hashes while writing to a staging
+directory. The restored tree moves into place only after validation succeeds.
 
 ## Install
+
+Flat Packager requires Python 3.10 or later and has no runtime package
+dependencies. Remote clones and Git-based file selection also use Git.
 
 From PyPI:
 
@@ -61,18 +64,21 @@ python3 unpack_repo.py --help
 
 ## Upgrading
 
-### GitHub shorthand needs `gh:` (0.7.0)
+### Upgrading from 0.6 to 0.7
 
 `flat-pack owner/repo out.txt` used to clone `https://github.com/owner/repo`
 whenever no local path `owner/repo` existed, so a mistyped local path was sent
 to GitHub. Write `flat-pack gh:owner/repo out.txt` instead. A bare `owner/repo`
 that does not exist locally is now an error that suggests the `gh:` form.
 
+Existing v1 and v2 archives, including gzip archives, need no conversion.
+Review older exports before sharing them. They may contain credentials in
+source URLs, and `flat-inspect` displays the stored values.
+
 ### Python API changes coming in 1.0
 
-The `flat-pack`, `flat-unpack`, `flat-inspect` and `flat-verify` commands are
-not affected. If you call the Python API, 0.6 warns (`DeprecationWarning`)
-about everything that changes in 1.0:
+The Python API keeps the 0.6 defaults and continues to emit
+`DeprecationWarning` for the following changes planned for 1.0.
 
 | Change in 1.0 | Do this now to be unaffected |
 |---|---|
@@ -100,11 +106,9 @@ different archive than before:
 | `--exclude` uses gitignore-style patterns: `name` matches at any depth, `*` no longer crosses `/` (use `**`) | Anchor patterns with a leading `/` or use `**` |
 | Nested `.git` directories and submodule `.git` files are skipped | `--include-git` |
 
-Restoring is unchanged: `flat-unpack` 0.5.0 restores archives made by any
-earlier version. In 0.5 and 0.6 the Python API (`build_archive()`) keeps the
-0.4 defaults for text encoding (`base64`) and `.gitignore` (not respected), but
-uses the new exclude matching. See [CHANGELOG.md](CHANGELOG.md) for the full
-list.
+The Python API still uses the 0.4 defaults for `build_archive()`
+(`text_encoding="base64"` and `respect_gitignore=False`) with the newer
+exclude matching. See [CHANGELOG.md](CHANGELOG.md) for the full list.
 
 ## Pack a Repository
 
@@ -191,15 +195,14 @@ flat-pack repo exports/repo.md --output-format markdown --exclude .env --fail-on
 
 Adjust the exclusions for your source tree and review each export before sharing.
 
-The archive is written to a temporary file next to the output and renamed into
-place only when it is complete, so if packing fails or is interrupted, an
-existing archive at that path is left unchanged. If the directory cannot
-hold a temporary file, packing to an existing writable file needs space for
-the archive in the system temporary directory. An interruption during the
-final copy can then leave a partial archive. Devices and FIFOs are written
-directly.
+`flat-pack` normally stages archives and Markdown exports beside the output
+and renames the completed file into place. If it cannot stage beside an
+existing writable file, it needs space in the system temporary directory
+for the complete output. Validation failures still leave the old file
+intact, but an error or interruption during the final copy can leave a
+partial file. Devices and FIFOs are written directly.
 
-A directory that cannot be read stops the pack with an error. Fix its
+If the directory walk cannot read a directory, packing stops. Fix its
 permissions or leave it out with `--exclude`.
 
 To include only tracked git files:
@@ -208,9 +211,10 @@ To include only tracked git files:
 flat-pack /path/to/repo repo.flat.txt --tracked-only
 ```
 
-With `--tracked-only`, files of checked-out submodules are included. Tracked
-files deleted from the working tree, and submodules that are not checked out,
-are skipped with a warning.
+With `--tracked-only`, files of checked-out submodules are included. Missing
+tracked files and uninitialised submodules trigger a warning. If a selected
+file's parent directory has become a symlink in the working tree, packing
+stops. Restore the directory or exclude its path before trying again.
 
 Useful options:
 
@@ -304,9 +308,9 @@ In the archive, text files look like:
 {"encoding":"utf8","path":"src/app.py","content":"def main():\n    ..."}
 ```
 
-Use `--text-encoding utf8` to store any valid UTF-8 file as readable text.
-Only text files up to 4 MiB are stored inline. Larger files always use base64
-chunks, so packing never holds a large file in memory.
+Use `--text-encoding utf8` to consider files with any extension for readable
+text storage. In the default v2 format, only text files up to 4 MiB are
+stored inline. Larger files use base64 chunks to keep memory use bounded.
 
 `--text-encoding base64` encodes every file as base64. Use it when the archive
 will be restored with `flat-unpack` older than 0.4.1, which does not understand
@@ -342,8 +346,11 @@ To gzip-compress an archive:
 flat-pack /path/to/repo repo.flat.txt.gz --compress gzip
 ```
 
-`--compress auto` is the default and writes gzip when the output path ends in
-`.gz`. Restore, inspect, and verify commands auto-detect gzip archives.
+With `--compress auto` (the default), `flat-pack` writes gzip when the
+resolved output path ends in `.gz`. For a symlink, the CLI uses the target
+name while Python's `build_archive()` uses the name you pass in. Use
+`--compress gzip` or `--compress none` to choose explicitly. Restore,
+inspect and verify detect gzip from the file contents.
 
 ## Restore a Repository
 
@@ -357,10 +364,10 @@ If the output directory already contains files:
 flat-unpack repo.flat.txt restored-repo --overwrite
 ```
 
-`--overwrite` replaces the directory: its current contents are deleted, not
-merged with the archive. To guard against costly mistakes, it refuses to
-replace your home directory, the current directory, any directory containing
-either of them, and a directory that contains the archive being restored.
+`--overwrite` replaces the directory and deletes its current contents.
+It refuses to replace your home directory, the current directory, any
+directory containing either of them, or a directory that contains the
+archive being restored.
 
 Restores are staged in a temporary sibling directory and moved into place only
 after the full archive validates and writes successfully. If validation fails,
@@ -439,6 +446,8 @@ written as text files instead.
 
 ## Limitations
 
+- Pack a stable working tree. The checks for changed files and symlinked
+  directories cannot detect every concurrent change to the source.
 - Binary files, and any file with `--text-encoding base64`, are base64
   encoded, so they take about a third more space than the raw bytes. Use gzip
   compression when archive size matters.

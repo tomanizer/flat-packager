@@ -1,0 +1,3 @@
+include CHANGELOG.md docs/FORMAT.md
+include tests/golden_tree.py tests/fixtures/archives/SHA256SUMS
+recursive-include tests/fixtures/archives *.flat.txt *.flat.txt.gz

@@ -4,76 +4,76 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-19
+
+### Upgrading from 0.6.0
+
+- **Use `gh:owner/repo` for GitHub shorthand.** A missing local path such as
+  `src/typo` now gives an error and a hint instead of sending the name to
+  GitHub. Existing local paths and explicit Git URLs still work.
+- The archive format is unchanged. Readers support v1 and v2, including
+  gzip. The Python API retains the defaults and migration warnings from 0.6.
+  With `build_archive(Path("."), ...)`, subdirectory paths and filters
+  stay relative to the repository root.
+
 ### Changed
 
-- Packing large trees is faster: choosing which paths to pack no longer goes
-  through `pathlib` for every path or stats each file several times. On a
-  20,000-file tree, path selection dropped from about 2 s to 0.1 s of CPU and
-  a whole pack from 9 s to 2.3 s. Archives are byte-identical.
-- **`flat-pack` needs `gh:owner/repo` to clone from GitHub.** A bare
-  `owner/repo` that does not exist locally used to be cloned from GitHub, so a
-  mistyped local path such as `src/typo` was sent there as a repository name.
-  It is now an error that suggests `gh:owner/repo`. Git URLs are unchanged.
-- `flat-pack` clones with `GIT_TERMINAL_PROMPT=0`, so git fails instead of
-  waiting for a username or password; it also passes `--` before the URL.
-- `flat-unpack --overwrite` refuses to replace your home directory, the current
-  directory, a directory containing either, or a directory containing the
-  archive being restored. Its help now says the old contents are deleted, not
-  merged.
-- gzip archives and exports are written at compression level 6 (as the `gzip`
-  command uses) instead of Python's default 9: about twice as fast for source
-  code, for archives about 1–2% larger.
-- Packing is faster: base64 chunk lines are no longer re-scanned by the JSON
-  encoder, and restoring no longer decodes inline files twice.
-- `flat-pack` warnings and errors escape control characters like the other
-  commands, and a Markdown export whose `--include` matches nothing reports
-  the same message as a JSONL archive.
-- Document filename-only checks and how to keep earlier exports out of
-  repeated exports.
+- `flat-unpack --overwrite` refuses to replace your home directory, the
+  current directory, ancestors of either, or a directory containing the
+  archive. The help now explains that replacement deletes the old contents.
+- `flat-pack` disables Git's terminal credential prompt and passes `--`
+  before the clone URL. Configure a credential helper or SSH key for
+  private repositories.
+- Path selection makes fewer filesystem calls on large trees. Packing skips
+  an extra scan of base64 data, and restoring decodes inline files once.
+  Gzip output uses compression level 6 to favour speed over size.
+- The sharing guide explains how to keep previous exports out of a new
+  snapshot. `--fail-on-secrets` checks filenames only.
 
 ### Fixed
 
-- Archives and Markdown exports now omit URL credentials, queries and
-  fragments from source labels. `flat-pack` also suppresses Git's clone
-  output for these URLs to keep them out of diagnostics.
-- `flat-pack` now rejects selected names containing a literal backslash
-  before replacing an existing archive. Both v1 and v2 previously allowed
-  these names on POSIX, producing archives that failed verification.
-- A directory that cannot be read no longer disappears from the archive, with
-  everything in it, while the pack reports success. Packing (JSONL and
-  Markdown) now stops with an error naming the directory.
-- A failed or interrupted pack no longer destroys an existing archive at the
-  output path. Archives and Markdown exports are written to a temporary file
-  in a staging directory next to the output and renamed into place when
-  complete. An existing output keeps its permissions; a symlinked output is
-  written through. If the directory cannot hold a staging file, packing to
-  an existing file uses the system temporary directory and a final,
-  non-atomic copy. Devices and FIFOs are still written directly.
-- A truncated or corrupt gzip archive is reported as a clean error by
-  `flat-unpack`, `flat-verify`, `flat-inspect` and the Python API
-  (`ValueError`) instead of an `EOFError` or `zlib.error` traceback.
-- Ctrl-C in any command prints `interrupted` and exits with status 130 instead
-  of a traceback. An interrupted `flat-unpack --overwrite` puts the previous
+- New archives and Markdown exports omit URL user information, queries and
+  fragments from source labels. `flat-pack` suppresses Git's clone output
+  when it sanitises the URL. Older exports may still contain credentials.
+- Both archive versions reject selected names containing a literal backslash
+  before replacing an existing archive. These names previously produced
+  archives on POSIX that failed verification.
+- `--tracked-only` rejects selected paths below a symlink in the working
+  tree. Following the link could include files from outside the source in
+  either export format and produce archives that failed verification.
+- Walking an unreadable directory now stops both writers with an error that
+  names the directory. The walk also checks for queued directories that
+  have become symlinks before descending into them.
+- `flat-pack` normally stages archives and Markdown exports beside the
+  destination and renames the completed file into place. It follows output
+  symlinks and preserves existing file modes. If it cannot stage beside an
+  existing writable file, it stages in the system temporary directory.
+  Validation failures preserve the previous file, but a failed or interrupted
+  final copy can leave partial output. Devices and FIFOs are written directly.
+- `flat-unpack`, `flat-verify` and `flat-inspect` report damaged gzip streams
+  without a traceback. Python callers receive a `ValueError`.
+- Ctrl-C reports `interrupted` and exits with status 130. `flat-pack` cleans
+  up interrupted clones. If Ctrl-C interrupts the rename of a staged restore
+  before it takes effect, `flat-unpack --overwrite` tries to put the previous
   output back.
-- A successful `flat-unpack --overwrite` whose previous output cannot be fully
-  deleted (for example, it held a read-only directory) now succeeds with a
-  warning naming where the old copy was left, instead of exiting with an error.
-- Ctrl-C during a `flat-pack` clone no longer leaves the partial clone in a
-  `repo-flat-clone-*` temporary directory.
-- A Markdown export with `--tracked-only --subdir` no longer lists
-  default-excluded paths from outside the subdirectory under "Skipped by
-  default excludes".
-- `flat-inspect` text output and the error messages of `flat-unpack`,
-  `flat-verify` and `flat-inspect` escape control characters from the archive
-  (paths, symlink targets, header fields), so a hostile archive cannot send
-  escape sequences to the terminal.
+- If a restore succeeds but cleanup of the previous output fails,
+  `flat-unpack` warns where to find the remaining backup.
+- `flat-inspect` escapes control characters in archive text displayed on the
+  terminal. JSON output retains the original values. CLI warnings and error
+  messages escape control characters from archive records.
+- Markdown exports with `--tracked-only --subdir` report default exclusions
+  only within the requested directory. An unmatched `--include` gives the
+  same diagnostic as a JSONL archive.
 
-### Tests
+### Packaging and tests
 
-- Restore and verify error paths now have tests: missing end record, data after
-  end, each end-count mismatch, chunk index, size and sha256 mismatches, an
-  unknown record type, orphan and incomplete chunk streams, and more. Each test
-  also checks that nothing was restored and no staging directory was left.
+- The source distribution includes the format example, test helper and
+  released archives needed to run its test suite.
+- Compatibility tests now restore a 0.5.2 text file one byte above the
+  4 MiB inline limit. Additional tests cover corrupt archives, interrupted
+  writes, overwrite safeguards, source labels and repeated exports.
+- Local and CI lint checks share pinned tools. CI tests the installed wheel
+  and requires at least 85% coverage including branches.
 
 ## [0.6.0] - 2026-12-01
 
@@ -185,8 +185,8 @@ All notable changes to this project are documented in this file.
 - `flat-unpack --preserve-special-bits` now actually keeps setuid and setgid
   bits. The mode was applied before the file contents were flushed, and Linux
   and macOS clear these bits when an unprivileged process writes to a file.
-- A failed pack no longer leaves a partial archive behind. Only a regular
-  file is ever removed (never an output such as `/dev/null`). Option errors
+- After a failed pack, cleanup attempts to remove a partial regular file
+  and skips devices such as `/dev/null`. Option errors
   (such as a `--subdir` that is ignored or inside `.git`, or `--include`
   matching nothing) are reported before the output is opened, so an existing
   file of that name is left untouched.

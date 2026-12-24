@@ -98,6 +98,46 @@ class PackTestCase(unittest.TestCase):
 
 
 class TrackedOnlyTests(PackTestCase):
+    def test_tracked_file_under_symlink_is_rejected_before_writing(self) -> None:
+        from flat_packager.pack import main as pack_main
+
+        self.init_git_repo()
+        sub = self.source / "pkg" / "sub"
+        sub.mkdir(parents=True)
+        (sub / "item.txt").write_text("tracked\n")
+        (self.source / "keep.txt").write_text("keep\n")
+        git(self.source, "add", ".")
+        outside = self.work_dir / "outside"
+        sub.rename(outside)
+        (outside / "item.txt").write_text("SYNTHETIC_OUTSIDE\n")
+        try:
+            sub.symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(f"cannot create directory symlinks: {exc}")
+
+        command = ["flat-pack", str(self.source), str(self.archive), "--tracked-only"]
+        for options in (
+            ["--format-version", "1"],
+            ["--format-version", "2"],
+            ["--output-format", "markdown"],
+        ):
+            with self.subTest(options=options):
+                self.archive.write_bytes(b"previous")
+                with (
+                    patch.object(sys, "argv", [*command, *options]),
+                    redirect_stderr(io.StringIO()) as stderr,
+                    redirect_stdout(io.StringIO()),
+                ):
+                    self.assertEqual(pack_main(), 1)
+                self.assertIn("symlink: pkg/sub", stderr.getvalue())
+                self.assertEqual(self.archive.read_bytes(), b"previous")
+
+        # An explicitly tracked symlink remains a link when it is the leaf.
+        (self.source / "link").symlink_to("keep.txt")
+        git(self.source, "add", "link")
+        pack(self.source, self.archive, tracked_only=True, exclude_patterns=["pkg/sub"])
+        self.assertEqual(archive_paths(self.archive), {"keep.txt": "file", "link": "symlink"})
+
     def test_deleted_tracked_file_is_skipped_with_warning(self) -> None:
         self.init_git_repo()
         (self.source / "keep.txt").write_text("keep\n", encoding="utf-8")
@@ -971,6 +1011,29 @@ class IncludeAndSubdirTests(PackTestCase):
         self.assertEqual(header["subdir"], "src/pkg")
         restored = self.restore()
         self.assertEqual((restored / "src" / "pkg" / "b.py").read_text(), "b\n")
+
+    def test_subdir_from_current_directory_respects_root_relative_filters(self) -> None:
+        self.init_git_repo()
+        self.make_tree()
+        (self.source / ".gitignore").write_text("/src/pkg/data.json\n")
+        previous = Path.cwd()
+        try:
+            os.chdir(self.source)
+            pack(
+                Path("."),
+                self.archive,
+                subdir="src",
+                respect_gitignore=True,
+                exclude_patterns=["/src/a.py", "/src/pkg/deep"],
+            )
+        finally:
+            os.chdir(previous)
+
+        self.assertEqual(
+            set(archive_paths(self.archive)), {"src", "src/empty", "src/pkg", "src/pkg/b.py"}
+        )
+        restored = self.restore()
+        self.assertEqual((restored / "src/pkg/b.py").read_text(), "b\n")
 
     def test_subdir_with_tracked_only_and_include(self) -> None:
         self.make_tree()
