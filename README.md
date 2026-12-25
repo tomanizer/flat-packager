@@ -216,6 +216,11 @@ tracked files and uninitialised submodules trigger a warning. If a selected
 file's parent directory has become a symlink in the working tree, packing
 stops. Restore the directory or exclude its path before trying again.
 
+Packing also stops if an unresolved merge conflict makes a selected path
+appear more than once. The previous export is left intact. Resolve the
+conflict and stage the result with `git add`, or leave the path out with
+`--exclude`. Conflicts outside the selection do not matter.
+
 Useful options:
 
 ```bash

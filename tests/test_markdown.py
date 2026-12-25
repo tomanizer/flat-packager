@@ -12,6 +12,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_pack import add_conflict
 
 from flat_packager.markdown import build_markdown, fence_for, language_for
 from flat_packager.unpack import restore_archive
@@ -265,6 +268,52 @@ class MarkdownSelectionTests(MarkdownTestCase):
         skipped = text.split("## Skipped by default excludes", 1)[1]
         self.assertIn("`src/node_modules/`", skipped)
         self.assertNotIn("`node_modules/`", skipped)
+
+    def test_tracked_conflict_leaves_output_alone_until_resolved(self) -> None:
+        from flat_packager.pack import main as pack_main
+
+        (self.source / "keep.txt").write_text("keep\n")
+        (self.source / "conflict.txt").write_text("SYNTHETIC_CONFLICT\n")
+        for command in (["init", "-q"], ["add", "keep.txt"]):
+            subprocess.run(["git", "-C", str(self.source), *command], check=True)
+        add_conflict(self.source, "conflict.txt")
+        argv = ["flat-pack", str(self.source), str(self.output)]
+        argv += ["--tracked-only", "--output-format", "markdown"]
+
+        for previous in (None, b"previous export\n"):
+            with self.subTest(previous=previous):
+                if previous is not None:
+                    self.output.write_bytes(previous)
+                with (
+                    patch.object(sys, "argv", argv),
+                    redirect_stderr(io.StringIO()) as stderr,
+                    redirect_stdout(io.StringIO()),
+                ):
+                    self.assertEqual(pack_main(), 1)
+                self.assertIn("conflict.txt", stderr.getvalue())
+                self.assertNotIn("SYNTHETIC_CONFLICT", stderr.getvalue())
+                if previous is None:
+                    self.assertFalse(self.output.exists())
+                else:
+                    self.assertEqual(self.output.read_bytes(), previous)
+
+        subprocess.run(["git", "-C", str(self.source), "add", "."], check=True)
+        text = render(self.source, self.output, tracked_only=True)
+        self.assertEqual(text.count("SYNTHETIC_CONFLICT"), 1)
+        self.assertIn("- Files: 2\n", text)
+
+    def test_conflict_in_a_default_exclude_does_not_block(self) -> None:
+        (self.source / "keep.txt").write_text("keep\n")
+        (self.source / "yarn.lock").write_text("SYNTHETIC_CONFLICT\n")
+        for command in (["init", "-q"], ["add", "keep.txt"]):
+            subprocess.run(["git", "-C", str(self.source), *command], check=True)
+        add_conflict(self.source, "yarn.lock")
+
+        text = render(self.source, self.output, tracked_only=True)
+        self.assertIn("### `keep.txt`", text)
+        self.assertNotIn("SYNTHETIC_CONFLICT", text)
+        with self.assertRaisesRegex(ValueError, "yarn.lock"):
+            render(self.source, self.output, tracked_only=True, default_excludes=False)
 
     def test_rejected_subdir_leaves_existing_output_alone(self) -> None:
         (self.source / ".git").mkdir()
