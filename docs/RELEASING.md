@@ -7,7 +7,7 @@
    into a dated section in [CHANGELOG.md](../CHANGELOG.md), leaving
    `## [Unreleased]` empty.
 2. Check the upgrade instructions and prepare the GitHub release notes.
-   For 0.7.0 use [these notes](releases/0.7.0.md).
+   For 0.7.1 use [these notes](releases/0.7.1.md).
 3. Start with a clean worktree and a fresh development environment as
    described in [Quality checks](QUALITY.md#local-checks). Run `make test`,
    `make lint`, `make coverage` and `make release-check`. The last command
@@ -52,7 +52,7 @@
 
 1. Confirm the changelog date and package version, merge the reviewed PR,
    and check CI on the resulting commit on `main`.
-2. Tag that commit with the version prefixed by `v` (for example, `v0.7.0`).
+2. Tag that commit with the version prefixed by `v` (for example, `v0.7.1`).
 3. Confirm PyPI trusted publishing is configured for:
 
    - Owner/repository: `tomanizer/flat-packager`
