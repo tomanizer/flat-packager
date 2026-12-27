@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
-## [0.7.1] - 2026-12-25
+## [0.7.1] - 2026-12-27
 
 ### Fixed
 
